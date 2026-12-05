@@ -353,9 +353,23 @@ bool IsSgfAssociated()
   // runs this program -- not another build of the same name.
   std::string chosen;
   if (!Run("xdg-mime", { "query", "default", SGF_MIME }, &chosen) || Trim(chosen) != DESKTOP_FILE) return false;
-  std::ifstream desktop(DataHome() / "applications" / DESKTOP_FILE);
-  for (std::string line; std::getline(desktop, line);) {
-    if (Trim(line) == ExecLine()) return true;
+  // The user's own .desktop file first, as the desktop looks: the one
+  // AssociateSgfFiles writes, else the installed package's in $XDG_DATA_DIRS.
+  std::vector<std::filesystem::path> dirs = { DataHome() };
+  const char* system = std::getenv("XDG_DATA_DIRS");
+  std::string list   = system && *system ? system : "/usr/local/share:/usr/share";
+  for (std::size_t start = 0; start <= list.size();) {
+    const std::size_t end = std::min(list.find(':', start), list.size());
+    if (end > start) dirs.emplace_back(list.substr(start, end - start));
+    start = end + 1;
+  }
+  for (const std::filesystem::path& dir : dirs) {
+    std::ifstream desktop(dir / "applications" / DESKTOP_FILE);
+    if (!desktop) continue;
+    for (std::string line; std::getline(desktop, line);) {
+      if (Trim(line) == ExecLine()) return true;
+    }
+    return false;
   }
   return false;
 }

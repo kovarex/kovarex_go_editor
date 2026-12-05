@@ -1,0 +1,34 @@
+# The Arch Linux package (pacman), built by build.yml's pacman job from the program its linux job
+# built, by build-repo.sh. build.yml publishes it in the pacman repository "kovarex-go-editor", the
+# release "pacman", so that pacman -Syu updates it with the rest of the system. To use it, add to
+# /etc/pacman.conf:
+#   [kovarex-go-editor]
+#   SigLevel = Optional TrustAll
+#   Server = https://github.com/kovarex/kovarex_go_editor/releases/download/pacman
+# and run: sudo pacman -Sy kovarex-go-editor
+#
+# Besides the program it installs what makes .sgf files open in it -- double-clicked in a file
+# manager, or Enter in kovarex commander: a .desktop file for application/x-go-sgf, that MIME type
+# for *.sgf, and the icon. pacman's own hooks then update the desktop and MIME databases.
+pkgname=kovarex-go-editor
+pkgver=${PKGVER:-0.0.0}
+pkgrel=1
+pkgdesc='Record, edit and annotate games of Go'
+arch=('x86_64')
+url='https://github.com/kovarex/kovarex_go_editor'
+license=('custom')
+# libstdc++ is linked in (CMakeLists.txt). GLFW loads the X11 extensions at run time.
+depends=('glibc' 'gcc-libs' 'libglvnd' 'libx11' 'libxrandr' 'libxinerama' 'libxcursor' 'libxi'
+         'hicolor-icon-theme' 'shared-mime-info' 'desktop-file-utils')
+optdepends=('xdg-utils: opening links in the web browser, and the Settings page setting the .sgf default')
+source=('kovarex_go_editor' 'kovarex_go_editor.png' 'kovarex_go_editor.desktop' 'kovarex_go_editor-sgf.xml')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+options=('!strip' '!debug')
+
+package()
+{
+  install -Dm755 kovarex_go_editor "$pkgdir/usr/bin/kovarex_go_editor"
+  install -Dm644 kovarex_go_editor.desktop "$pkgdir/usr/share/applications/kovarex_go_editor.desktop"
+  install -Dm644 kovarex_go_editor.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/kovarex_go_editor.png"
+  install -Dm644 kovarex_go_editor-sgf.xml "$pkgdir/usr/share/mime/packages/kovarex_go_editor-sgf.xml"
+}

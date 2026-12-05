@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Go Editor
+Comment=Record, edit and annotate games of Go
+Exec="/usr/bin/kovarex_go_editor" %f
+Icon=kovarex_go_editor
+MimeType=application/x-go-sgf;
+Terminal=false
+Categories=Game;BoardGame;

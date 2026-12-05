@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- .sgf as a MIME type, in case shared-mime-info doesn't know it already (it does, as of 2.x). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-go-sgf">
+    <comment>Go game record</comment>
+    <glob pattern="*.sgf"/>
+  </mime-type>
+</mime-info>

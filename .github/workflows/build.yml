@@ -4,6 +4,9 @@
 # it is always the newest commit's. The links stay the same:
 #   https://github.com/kovarex/kovarex_go_editor/releases/latest/download/kovarex_go_editor.exe
 #   https://github.com/kovarex/kovarex_go_editor/releases/latest/download/kovarex_go_editor-linux-x64.tar.gz
+# It also builds the Arch Linux package and publishes it in the pacman
+# repository, the release "pacman" (packaging/arch/PKGBUILD), so pacman -Syu
+# keeps it up to date and .sgf files open in it.
 # A pull request's builds are put up as a pre-release of their own by
 # pr-release.yml, once this has built them.
 name: Build
@@ -95,10 +98,58 @@ jobs:
           path: kovarex_go_editor-linux-x64.tar.gz
           if-no-files-found: error
 
+  # The Arch Linux package and its pacman repository (packaging/arch), from the
+  # linux job's build, in an archlinux:base-devel container: on every run, so a
+  # pull request checks it too. A push to master publishes it (release, below).
+  pacman:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      # Git first: without it checkout downloads the files with no history, and
+      # the version counts commits.
+      - name: Install git
+        run: pacman -Syu --noconfirm git
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux
+      - name: Package and repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # tools/version.sh: VERSION's MAJOR.MINOR and the commits since it
+          # last changed, so each push to master is a newer package. pkgver has
+          # no '-' or '+'.
+          version="$(tools/version.sh)"
+          pkgver="${version%%[-+]*}"
+          echo "Package version $pkgver"
+          tar -xzf linux/kovarex_go_editor-linux-x64.tar.gz -C linux
+          packaging/arch/build-repo.sh "$pkgver" linux/kovarex_go_editor pacman
+      # Installed from the repository, its dependencies from Arch's: the files
+      # are there, the .desktop file is valid, and .sgf is
+      # the MIME type it opens.
+      - name: Install from it
+        run: |
+          printf '\n[kovarex-go-editor]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$PWD/pacman" >> /etc/pacman.conf
+          pacman -Sy --noconfirm kovarex-go-editor
+          test -x /usr/bin/kovarex_go_editor
+          test -f /usr/share/icons/hicolor/256x256/apps/kovarex_go_editor.png
+          desktop-file-validate /usr/share/applications/kovarex_go_editor.desktop
+          grep -q 'application/x-go-sgf=.*kovarex_go_editor.desktop' /usr/share/applications/mimeinfo.cache
+          grep -q 'application/x-go-sgf:\*\.sgf' /usr/share/mime/globs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacman
+          path: pacman/*
+          if-no-files-found: error
+
   release:
     # A pull request has its own pre-release instead (pr-release.yml).
     if: github.event_name != 'pull_request'
-    needs: [windows, linux]
+    needs: [windows, linux, pacman]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -122,3 +173,32 @@ jobs:
 
           **Windows:** kovarex_go_editor.exe -- download and run.
           **Linux (x64):** kovarex_go_editor-linux-x64.tar.gz -- \`tar -xzf kovarex_go_editor-linux-x64.tar.gz && ./kovarex_go_editor\`"
+
+      # The pacman repository is the release "pacman" (packaging/arch/PKGBUILD
+      # says how to use it): its assets are the database and the newest
+      # package. The package goes up first and the old ones go last, so pacman
+      # never finds a database that names a package not there.
+      - name: Publish the pacman repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view pacman >/dev/null 2>&1; then
+            gh release create pacman --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "pacman repository" \
+              --notes "The Arch Linux (pacman) repository, updated by every push to master. Add to /etc/pacman.conf:
+
+          \`\`\`
+          [kovarex-go-editor]
+          SigLevel = Optional TrustAll
+          Server = https://github.com/kovarex/kovarex_go_editor/releases/download/pacman
+          \`\`\`
+          then \`sudo pacman -Sy kovarex-go-editor\`; \`pacman -Syu\` keeps it up to date. It makes .sgf files open in the editor."
+          fi
+          # The pacman artifact's files, downloaded next to the others.
+          package="$(ls *.pkg.tar.zst)"
+          gh release upload pacman --clobber "$package"
+          gh release upload pacman --clobber kovarex-go-editor.db kovarex-go-editor.files
+          for old in $(gh release view pacman --json assets --jq '.assets[].name' | grep '\.pkg\.tar\.zst$' | grep -vx "$package"); do
+            gh release delete-asset pacman "$old" --yes
+          done
