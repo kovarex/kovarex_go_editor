@@ -1,0 +1,72 @@
+namespace agui
+{
+  class SliderStyle : public Style
+  {
+  private:
+  public:
+    SliderStyle(const SliderStyle* parent = nullptr)
+      : SliderStyle(nullptr, parent)
+    {}
+
+    SliderStyle(Slider* relatedWidget, const SliderStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const SliderStyle* getParent() const { return static_cast<const SliderStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.fullBar.reset();
+      this.fullBarDisabled.reset();
+      this.emptyBar.reset();
+      this.emptyBarDisabled.reset();
+      this.drawNotches.reset();
+      this.notch.reset();
+      this.buttonStyle.reset();
+      this.highButtonStyle.reset();
+    }
+
+    const ElementImageSet* getFullBar() const { return this.getProperty(&SliderStyle::fullBar); }
+    void setFullBar(const ElementImageSet& fullBar) { this.fullBar.reset(new ElementImageSet(fullBar)); }
+    const ElementImageSet* getFullBarDisabled() const { return this.getProperty(&SliderStyle::fullBarDisabled); }
+    void setFullBarDisabled(const ElementImageSet& fullBarDisabled) {  this.fullBarDisabled.reset(new ElementImageSet(fullBarDisabled)); }
+    const ElementImageSet* getEmptyBar() const { return this.getProperty(&SliderStyle::emptyBar); }
+    void setEmptyBar(const ElementImageSet& emptyBar) { this.emptyBar.reset(new ElementImageSet(emptyBar)); }
+    const ElementImageSet* getEmptyBarDisabled() const { return this.getProperty(&SliderStyle::emptyBarDisabled); }
+    void setEmptyBarDisabled(const ElementImageSet& emptyBarDisabled) {this.emptyBarDisabled.reset(new ElementImageSet(emptyBarDisabled));}
+    bool shouldDrawNotches() const { return this.getProperty(&SliderStyle::drawNotches); }
+    void setDrawNotches(bool drawNothces) { this.drawNotches = drawNothces; }
+    const ElementImageSet* getNotch() const { return this.getProperty(&SliderStyle::notch); }
+    void setNotch(const ElementImageSet& notch) { this.notch.reset(new ElementImageSet(notch)); }
+    const ButtonStyle* getButtonStyle() const { return this.getProperty(&SliderStyle::buttonStyle); }
+    ButtonStyle* initButtonStyle() { return this.initProperty(&SliderStyle::buttonStyle); }
+    const ButtonStyle* getHighButtonStyle() const { return this.getProperty(&SliderStyle::highButtonStyle); }
+    ButtonStyle* initHighButtonStyle() { return this.initProperty(&SliderStyle::highButtonStyle); }
+
+  private:
+    std::UniquePtr<ElementImageSet> fullBar;
+    std::UniquePtr<ElementImageSet> fullBarDisabled;
+    std::UniquePtr<ElementImageSet> emptyBar;
+    std::UniquePtr<ElementImageSet> emptyBarDisabled;
+    std::Optional<bool> drawNotches; // limit value to min + k * valueStep; otherwise any double.
+    std::UniquePtr<ElementImageSet> notch;
+    std::UniquePtr<ButtonStyle> buttonStyle;
+    std::UniquePtr<ButtonStyle> highButtonStyle; // the right button (high value) in double slider
+  };
+
+  class DoubleSliderStyle : public SliderStyle
+  {
+  public:
+    implicit DoubleSliderStyle(const DoubleSliderStyle* parent = nullptr)
+      : DoubleSliderStyle(nullptr, parent)
+    {}
+    DoubleSliderStyle(DoubleSlider* relatedWidget, const DoubleSliderStyle* parent = nullptr)
+      : SliderStyle(relatedWidget, parent)
+    {}
+    const DoubleSliderStyle* getParent() const { return static_cast<const DoubleSliderStyle*>(this.parent); }
+  };
+}

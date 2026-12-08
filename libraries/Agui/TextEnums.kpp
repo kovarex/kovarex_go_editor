@@ -1,0 +1,61 @@
+namespace agui
+{
+  enum class TextMoveDirection : u8
+  {
+    Forwards,
+    Backwards
+  };
+
+  enum class TextMoveType : u8
+  {
+    SingleChar,
+    Word
+  };
+
+  enum class RichTextSetting : u8
+  {
+    Disabled = 0,
+
+    ShowFontsAndColors = 1,
+    ShowFollowingText = 2,
+    ShowSpecialItemTags = 4, // Show eg a special blueprint tag instead of just a blueprint icon
+    DetectLuaCommands = 8, // Tries to detect strings starting with /c and disable highlighting
+    ShowImages = 16, // This flag is implicitly set if any other flags are set
+
+    Enabled = ShowImages | ShowFontsAndColors,
+    Highlight = ShowImages | ShowFollowingText | ShowSpecialItemTags | DetectLuaCommands,
+    ChatMode = ShowImages | ShowFontsAndColors | ShowFollowingText | ShowSpecialItemTags,
+    ForFollowingText = ShowImages | ShowFontsAndColors, // We use this when drawing following text. It has to have ShowFollowingText disabled, or we would cause infinite recursion
+  };
+
+  enum class UnderlineText : bool { True = true, False = false };
+  using HighlightedText = NamedBool<class HighlightedTextTag>;
+}
+
+namespace agui
+{
+  RichTextSetting parseRichTextSettingFromString(std::StringView str)
+  {
+    if (str == "enabled")
+      return RichTextSetting::Enabled;
+    if (str == "disabled")
+      return RichTextSetting::Disabled;
+    if (str == "highlight")
+      return RichTextSetting::Highlight;
+
+    throw std::RuntimeError("unknown RichTextSetting string value: " + std::String(str));
+  }
+
+  RichTextSetting parseRichTextSettingFromInteger(u8 value)
+  {
+    switch (RichTextSetting(value))
+    {
+      case RichTextSetting::Disabled, RichTextSetting::ShowFontsAndColors, RichTextSetting::ShowFollowingText,
+           RichTextSetting::ShowSpecialItemTags, RichTextSetting::DetectLuaCommands, RichTextSetting::ShowImages,
+           RichTextSetting::Enabled, RichTextSetting::Highlight, RichTextSetting::ChatMode:
+        return RichTextSetting(value);
+    }
+
+    throw std::RuntimeError("unknown RichTextSetting value: " + toStringAsStd(value));
+  }
+}

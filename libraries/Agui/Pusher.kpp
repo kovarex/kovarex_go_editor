@@ -1,0 +1,4 @@
+// Signal accepted by Horizontal/Vertical Flow that adds Horizontally/Vertically stretchable item to it to push other elements
+namespace agui { class Pusher{}; constexpr Pusher pusher; }
+namespace agui { class HorizontalPusher{}; constexpr HorizontalPusher hPusher; }
+namespace agui { class VerticalPusher{}; constexpr VerticalPusher vPusher; }

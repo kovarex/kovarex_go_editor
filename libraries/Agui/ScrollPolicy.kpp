@@ -1,0 +1,56 @@
+namespace agui
+{
+  class ScrollPolicy
+  {
+  public:
+    // note that the values are serialized in CustomScrollPane, so the order (values) can't be changed without proper migrations.
+    enum class Enum : u8
+    {
+      Never,
+      Always,
+      Auto,
+      AutoAndReserveSpace,
+      DontShowButAllowScrolling,
+    };
+
+    using enum Enum;
+
+    implicit ScrollPolicy(Enum value) : value(value) {}
+    bool operator==(const Enum value) const { return this.value == value; }
+    bool operator==(const ScrollPolicy& direction) const { return this.value == direction.value; }
+    implicit operator Enum() const { return this.value; }
+
+    static ScrollPolicy parse(std::StringView input)
+    {
+      if (input == "never")
+        return ScrollPolicy::Never;
+      if (input == "dont-show-but-allow-scrolling")
+        return ScrollPolicy::DontShowButAllowScrolling;
+      if (input == "always")
+        return ScrollPolicy::Always;
+      if (input == "auto")
+        return ScrollPolicy::Auto;
+      if (input == "auto-and-reserve-space")
+        return ScrollPolicy::AutoAndReserveSpace;
+      throw std::RuntimeError("\"" + std::String(input) + "\" is invalid scroll policy value");
+    }
+
+    const char* str() const
+    {
+      switch (this.value)
+      {
+        case ScrollPolicy::Never: return "never";
+        case ScrollPolicy::DontShowButAllowScrolling: return "dont-show-but-allow-scrolling";
+        case ScrollPolicy::Always: return "always";
+        case ScrollPolicy::Auto: return "auto";
+        case ScrollPolicy::AutoAndReserveSpace: return "auto-and-reserve-space";
+      }
+      throw std::RuntimeError("Invalid scroll policy value");
+    }
+
+    u8 getIndex() const { return u8(this.value); }
+
+  private:
+    Enum value;
+  };
+}

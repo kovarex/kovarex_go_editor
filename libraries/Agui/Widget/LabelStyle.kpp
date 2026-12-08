@@ -1,0 +1,261 @@
+namespace agui
+{
+  class LabelStyle : public Style
+  {
+  public:
+    LabelStyle(const LabelStyle* parent = nullptr)
+      : LabelStyle(nullptr, parent)
+    {}
+
+    LabelStyle(Label* relatedWidget, const LabelStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      this.checkApplyOverrideRichTextSetting();
+      if (relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    LabelStyle(Label* relatedWidget, const LabelStyle* parent, RichTextSetting richTextSetting)
+      : Style(relatedWidget, parent, false)
+    {
+      this.richTextSetting.reset(new RichTextSetting(richTextSetting));
+      this.checkApplyOverrideRichTextSetting();
+      if (relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const LabelStyle* getParent() const { return static_cast<const LabelStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.font)
+        this.addStyleComment(result, "font", std::String(this.font->getFontName()), this.propertyStatus(comparedWith, &LabelStyle::font));
+      if (this.fontColor)
+        this.addStyleComment(result, "font_color", this.fontColor->str(), this.propertyStatus(comparedWith, &LabelStyle::fontColor));
+      if (this.hoveredFontColor)
+        this.addStyleComment(result, "hovered_font_color", this.hoveredFontColor->str(), this.propertyStatus(comparedWith, &LabelStyle::hoveredFontColor));
+      if (this.disabledFontColor)
+        this.addStyleComment(result, "disabled_font_color", this.disabledFontColor->str(), this.propertyStatus(comparedWith, &LabelStyle::disabledFontColor));
+      if (this.parentHoveredColor)
+        this.addStyleComment(result, "parent_hovered_font_color", this.parentHoveredColor->str(), this.propertyStatus(comparedWith, &LabelStyle::parentHoveredColor));
+      if (this.gameControllerHoveredFontColor)
+        this.addStyleComment(result, "game_controller_hovered_font_color", this.gameControllerHoveredFontColor->str(), this.propertyStatus(comparedWith, &LabelStyle::gameControllerHoveredFontColor));
+      if ((this.labelFlags & this.SINGLE_LINE_DEFINED) != 0)
+        this.addStyleComment(result, "single_line", StringUtil::boolToString((this.labelFlags & this.SINGLE_LINE_VALUE) != 0), this.labelPropertyStatus(static_cast<const LabelStyle*>(comparedWith), LabelStyle::SINGLE_LINE_DEFINED));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.font = nullptr;
+      this.fontColor.reset();
+      this.hoveredFontColor.reset();
+      this.gameControllerHoveredFontColor.reset();
+      this.clickedFontColor.reset();
+      this.disabledFontColor.reset();
+      this.parentHoveredColor.reset();
+      this.richTextSetting.reset();
+      this.richTextHighlightErrorColor.reset();
+      this.richTextHighlightWarningColor.reset();
+      this.richTextHighlightOkColor.reset();
+      this.labelFlags = 0;
+    }
+
+    const Font* getFont() const { return this.getProperty(&LabelStyle::font); }
+    void setFont(const Font* font) { this.setProperty(&LabelStyle::font, font); }
+    const Color& getFontColor() const { return *this.getProperty(&LabelStyle::fontColor); }
+    void setFontColor(const Color& fontColor) { this.fontColor.reset(new Color(fontColor)); }
+
+    const Color& getHoveredFontColor() const
+    {
+      if (const agui::Color* hoveredFontColor = this.getPropertyOptional(&LabelStyle::hoveredFontColor))
+        return *hoveredFontColor;
+      return this.getFontColor();
+    }
+
+    void setHoveredFontColor(const Color& hoveredFontColor) { this.hoveredFontColor.reset(new Color(hoveredFontColor)); }
+
+    const Color& getGameControllerHoveredFontColor() const
+    {
+      if (const agui::Color* hoveredFontColor = this.getPropertyOptional(&LabelStyle::gameControllerHoveredFontColor))
+        return *hoveredFontColor;
+      return this.getFontColor();
+    }
+
+    void setGameControllerHoveredFontColor(const Color& gameControllerHoveredFontColor) { this.gameControllerHoveredFontColor.reset(new Color(gameControllerHoveredFontColor)); }
+
+    const Color& getClickedFontColor() const
+    {
+      if (const agui::Color* clickedFontColor = this.getPropertyOptional(&LabelStyle::hoveredFontColor))
+        return *clickedFontColor;
+      return this.getHoveredFontColor();
+    }
+
+    void setClickedFontColor(const Color& clickedFontColor) { this.clickedFontColor.reset(new Color(clickedFontColor)); }
+
+    const Color& getDisabledFontColor() const
+    {
+      if (const agui::Color* disabledFontColor = this.getPropertyOptional(&LabelStyle::disabledFontColor))
+        return *disabledFontColor;
+      return this.getFontColor();
+    }
+
+    void setDisabledFontColor(const Color& disabledFontColor) { this.disabledFontColor.reset(new Color(disabledFontColor)); }
+
+    const Color& getParentHoveredColor() const
+    {
+      if (const agui::Color* parentHoveredColor = this.getPropertyOptional(&LabelStyle::parentHoveredColor))
+        return *parentHoveredColor;
+      return this.getFontColor();
+    }
+
+    void setParentHoveredColor(const Color& parentHoveredColor) { this.parentHoveredColor.reset(new Color(parentHoveredColor)); }
+
+    bool isSingleLine() const
+    {
+      const LabelStyle* style = &this;
+      while ((style->labelFlags & This::SINGLE_LINE_DEFINED) == 0)
+        style = static_cast<const LabelStyle*>(style->getParent());
+      return (style->labelFlags & This::SINGLE_LINE_VALUE) != 0;
+    }
+
+    void setSingleLine(bool value)
+    {
+      this.labelFlags |= This::SINGLE_LINE_DEFINED;
+      if (value)
+        this.labelFlags |= This::SINGLE_LINE_VALUE;
+      else
+      {
+        this.labelFlags &= ~This::SINGLE_LINE_VALUE;
+        this.setHorizontallySquashable(true);
+      }
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->triggerResize();
+        static_cast<Label*>(this.relatedWidget)->updateLabel(false);
+      }
+    }
+
+    bool isStrikethrough() const
+    {
+      const LabelStyle* style = &this;
+      while (style && (style->labelFlags & This::STRIKETHROUGH) == 0)
+        style = static_cast<const LabelStyle*>(style->getParent());
+      return style && ((style->labelFlags & This::STRIKETHROUGH) != 0);
+    }
+
+    void setStrikethrough(bool value)
+    {
+      this.labelFlags |= This::STRIKETHROUGH;
+      if (value)
+        this.labelFlags |= This::STRIKETHROUGH;
+      else
+        this.labelFlags &= ~This::STRIKETHROUGH;
+    }
+
+    bool isUnderlined() const
+    {
+      const LabelStyle* style = &this;
+      while (style && (style->labelFlags & This::UNDERLINED) == 0)
+        style = static_cast<const LabelStyle*>(style->getParent());
+      return style && ((style->labelFlags & This::UNDERLINED) != 0);
+    }
+
+    void setUnderlined(bool value)
+    {
+      if (value)
+        this.labelFlags |= This::UNDERLINED;
+      else
+        this.labelFlags &= ~This::UNDERLINED;
+    }
+
+    virtual void setParent(const Style* parent) override
+    {
+      if (this.parent == parent)
+        return;
+      super::setParent(parent);
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->triggerResize();
+        static_cast<Label*>(this.relatedWidget)->updateLabel(false);
+      }
+    }
+
+    const RichTextSetting& getRichTextSetting() const { return *this.getProperty(&LabelStyle::richTextSetting); }
+
+    void setRichTextSetting(const RichTextSetting& richTextSetting)
+    {
+      this.setProperty(&LabelStyle::richTextSetting, richTextSetting);
+      if (this.relatedWidget)
+        static_cast<Label*>(this.relatedWidget)->onRichTextSettingsChanged();
+    }
+
+    const Color& getRichTextHighlightErrorColor() const { return *this.getProperty(&LabelStyle::richTextHighlightErrorColor); }
+    void setRichTextHighlightErrorColor(const Color& color) { this.richTextHighlightErrorColor.reset(new Color(color)); }
+    const Color& getRichTextHighlightWarningColor() const { return *this.getProperty(&LabelStyle::richTextHighlightWarningColor); }
+    void setRichTextHighlightWarningColor(const Color& color) { this.richTextHighlightWarningColor.reset(new Color(color)); }
+    const Color& getRichTextHighlightOkColor() const { return *this.getProperty(&LabelStyle::richTextHighlightOkColor); }
+    void setRichTextHighlightOkColor(const Color& color) { this.richTextHighlightOkColor.reset(new Color(color)); }
+
+    bool labelFlagValueIsTheSame(const LabelStyle* other, u8 labelFlag) const
+    {
+      switch (labelFlag)
+      {
+        case This::SINGLE_LINE_DEFINED: return ((this.labelFlags & LabelStyle::SINGLE_LINE_VALUE) != 0) == ((other->labelFlags & LabelStyle::SINGLE_LINE_VALUE) != 0);
+      }
+      return false;
+    }
+
+    PropertyStatus labelPropertyStatus(const LabelStyle* comparedWith, u8 flag) const
+    {
+      for (const LabelStyle* parent = this.getParent(); parent != nullptr; parent = parent->getParent())
+        if ((parent->labelFlags & flag) != 0)
+        {
+          if (this.labelFlagValueIsTheSame(parent, flag))
+            return PropertyStatus::OverwritesTheSame;
+          break;
+        }
+
+      for (;comparedWith != &this; comparedWith = comparedWith->getParent())
+        if ((comparedWith->labelFlags & flag) != 0)
+          return PropertyStatus::Overwritten;
+      return PropertyStatus::Defines;
+    }
+
+    static std::Optional<RichTextSetting> overrideRichTextSetting;
+
+  private:
+    void checkApplyOverrideRichTextSetting()
+    {
+      if (!LabelStyle::overrideRichTextSetting)
+        return;
+
+      if (this.getRichTextSetting() != *LabelStyle::overrideRichTextSetting)
+        this.richTextSetting.reset(new RichTextSetting(*LabelStyle::overrideRichTextSetting));
+    }
+
+    constexpr static u8 SINGLE_LINE_DEFINED = 1 << 0;
+    constexpr static u8 SINGLE_LINE_VALUE = 1 << 1;
+    constexpr static u8 STRIKETHROUGH = 1 << 2;
+    constexpr static u8 UNDERLINED = 1 << 3;
+
+    const Font* font = nullptr;
+    std::UniquePtr<Color> fontColor;
+    std::UniquePtr<Color> hoveredFontColor;
+    std::UniquePtr<Color> gameControllerHoveredFontColor;
+    std::UniquePtr<Color> clickedFontColor;
+    std::UniquePtr<Color> disabledFontColor;
+    std::UniquePtr<Color> parentHoveredColor;
+    std::UniquePtr<RichTextSetting> richTextSetting;
+    std::UniquePtr<Color> richTextHighlightErrorColor;
+    std::UniquePtr<Color> richTextHighlightWarningColor;
+    std::UniquePtr<Color> richTextHighlightOkColor;
+    u8 labelFlags = 0;
+  };
+}
+
+namespace agui
+{
+  std::Optional<RichTextSetting> LabelStyle::overrideRichTextSetting;
+}

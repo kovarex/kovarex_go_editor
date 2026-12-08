@@ -1,0 +1,38 @@
+namespace agui
+{
+  class EmptyWidgetStyle : public Style
+  {
+  public:
+    EmptyWidgetStyle(const EmptyWidgetStyle* parent = nullptr)
+      : EmptyWidgetStyle(nullptr, parent)
+    {}
+
+    EmptyWidgetStyle(EmptyWidget* relatedWidget, const EmptyWidgetStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const EmptyWidgetStyle* getParent() const { return static_cast<const EmptyWidgetStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.graphicalSet && this.parent)
+        this.addStyleComment(result, "graphical_set", "redefined", this.propertyStatus(comparedWith, &EmptyWidgetStyle::graphicalSet));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.graphicalSet.reset();
+    }
+
+    const ElementImageSet* getGraphicalSet() const { return this.getProperty(&EmptyWidgetStyle::graphicalSet); }
+    void initGraphicalSet(ElementImageSet* graphicalSet) { this.graphicalSet.reset(new ElementImageSet(*graphicalSet)); }
+
+  private:
+    std::UniquePtr<ElementImageSet> graphicalSet;
+  };
+}

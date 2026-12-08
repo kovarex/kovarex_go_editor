@@ -1,0 +1,19 @@
+namespace agui
+{
+  class LowercaseString
+  {
+  public:
+    LowercaseString() = default;
+
+    LowercaseString(std::String text) : text(std::move(text))
+    {
+      std::transform(this.text.begin(), this.text.end(), this.text.begin(),
+                     [](u8 c) { return char(::tolower(c)); });
+    }
+
+    const std::String& str() const { return this.text; }
+    bool empty() const { return this.text.empty(); }
+  private:
+    std::String text;
+  };
+}

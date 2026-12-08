@@ -1,0 +1,251 @@
+namespace agui
+{
+  class RichTextData
+  {
+  public:
+    virtual ~RichTextData() {}
+    i32 lineHeight = 0;
+  };
+
+  struct TextHighlightErrorColors
+  {
+    agui::Color errorColor;
+    agui::Color warningColor;
+    agui::Color okColor;
+
+    static const TextHighlightErrorColors& defaults()
+    {
+      static TextHighlightErrorColors colors
+      {
+        agui::Color(1.0f, 0, 0),
+        agui::Color(1.0f, 1.0f, 0),
+        agui::Color(0, 1.0f, 0)
+      };
+
+      return colors;
+    }
+
+    bool operator==(const TextHighlightErrorColors& other) const = default;
+  };
+
+  class RichTextHandler
+  {
+  public:
+    virtual ~RichTextHandler() = default;
+
+    virtual i32 getSubstringWidth(std::StringView line, i32 caretPosition, const RichTextData*, const agui::Font* defaultFont, f64 scale = 1)
+    {
+      return defaultFont->getSubstringWidth(line, caretPosition, RichTextSetting::Enabled, scale);
+    }
+
+    virtual void getTextDrawSections(std::StringView str,
+                                     const Font* defaultFont,
+                                     RichTextSetting richTextSetting,
+                                     agui::RichTextData& data) = 0;
+    virtual void getTextDrawSections(std::StringView str,
+                                     const Font* defaultFont,
+                                     RichTextSetting richTextSetting,
+                                     std::UniquePtr<agui::RichTextData>& data) = 0;
+    virtual void getTextDrawSections(std::StringView str,
+                                     const Font* defaultFont,
+                                     RichTextSetting richTextSetting) = 0;
+
+    virtual i32 getRichTextWidth(std::StringView line, const RichTextData*, const Font* defaultFont, f64 scale = 1)
+    {
+      return defaultFont->getTextWidth(line, RichTextSetting::Enabled, scale);
+    }
+
+    virtual i32 getColumnIndexFromPixelPosition(std::StringView line, const RichTextData*, i32 x, const Font* defaultFont)
+    {
+      return defaultFont->getStringIndexFromPosition(line, x, RichTextSetting::Enabled);
+    }
+
+    virtual i32 getCursorMoveIndex(std::StringView fullString, const RichTextData*, i32 currentIndex, TextMoveDirection direction, TextMoveType moveType)
+    {
+      i32 newIndex = std::max(0, direction == TextMoveDirection::Forwards ? currentIndex + 1 : currentIndex - 1);
+      if (moveType == TextMoveType::Word)
+        newIndex = TextBox::findWordBoundaryInText(fullString, currentIndex, direction);
+
+      return newIndex;
+    }
+
+    virtual i32 fixCursorPosition(const RichTextData*, i32 currentIndex) { return currentIndex; }
+
+    virtual std::StringView fixNondivisibleSubstring(std::StringView substring, const RichTextData*, const Font*)
+    {
+      return substring;
+    }
+
+    struct DeleteCharsResult
+    {
+      std::String newText;
+      i32 newCursorIndex;
+    };
+
+    virtual DeleteCharsResult deleteChars(std::StringView fullString, const RichTextData*, i32 currentIndex, Point selection, TextMoveDirection direction, TextMoveType deleteType)
+    {
+      DeleteCharsResult result { std::String(fullString), currentIndex };
+
+      auto removeCharsBehind = [&](i32 numChars)
+      {
+        if (result.newText.empty())
+          return;
+
+        i32 index = currentIndex - numChars;
+        if (index < i32(UTF8::length(result.newText)) && index >= 0)
+        {
+          UTF8::erase(result.newText, index, numChars);
+          result.newCursorIndex = index;
+        }
+      };
+
+      auto removeCharsInFront = [&](i32 numChars)
+      {
+        if (result.newText.empty())
+          return;
+
+        i32 textLen = i32(UTF8::length(result.newText));
+        numChars = std::min(textLen - currentIndex, numChars);
+        UTF8::erase(result.newText, currentIndex, numChars);
+      };
+
+      auto deleteSelection = [&]()
+      {
+        UTF8::erase(result.newText, selection.x, selection.y - selection.x);
+        result.newCursorIndex = selection.x;
+      };
+
+      if (selection.x != selection.y)
+        deleteSelection();
+      else
+      {
+        i32 charsToRemove = 1;
+
+        if (direction == TextMoveDirection::Backwards)
+        {
+          if (deleteType == TextMoveType::Word)
+            charsToRemove = currentIndex - TextBox::findWordBoundaryInText(result.newText, currentIndex, TextMoveDirection::Backwards);
+          removeCharsBehind(charsToRemove);
+        }
+        else
+        {
+          if (deleteType == TextMoveType::Word)
+            charsToRemove = TextBox::findWordBoundaryInText(result.newText, currentIndex, TextMoveDirection::Forwards) - currentIndex;
+          removeCharsInFront(charsToRemove);
+        }
+      }
+
+      return result;
+    }
+  };
+
+  /**
+   * Abstract base class for all Fonts in Agui.
+   *
+   * Certain classes such as the ExtendedTextBox cause Agui not to be with Kerning.
+   * Please disable Kerning for optimal results.
+   *
+   * Must implement:
+   * free
+   * getLineHeight
+   * getHeight
+   * getTextWidth
+   * getPath */
+  class Font
+  {
+    static FontLoader* loader;
+  public:
+    /** Should free the underlying font. */
+    virtual void free() = 0;
+    /** @return The font's line height which is usually the height of the highest glyph. */
+    virtual i32 getLineHeight() const = 0;
+    virtual f32 getAscent() const = 0;
+
+    /** @return The glyph that parameter 'x' is inside of.
+     *
+     * If 'x' is before half of the glyph it returns the index of the previous glyph.
+     *
+     * Otherwise if 'x' is past half of the glyph it returns the index of the glyph.
+     * @param str The UTF8 string to verify.
+     * @param x The relative x-axis line. */
+    virtual i32 getStringIndexFromPosition(std::StringView str, i32 position, RichTextSetting richTextSetting) const
+    {
+      i32 lastLength = 0;
+      i32 strLength = i32(UTF8::length(str));
+
+      for (i32 i = 0; i <= strLength; ++i)
+      {
+        i32 currentLength = this.getTextWidth(UTF8::subStr(str, 0, i), richTextSetting);
+
+        if (currentLength == position)
+        {
+          return i;
+        }
+        else if (currentLength > position)
+        {
+          if (i == 0)
+            return i;
+          if ((lastLength + currentLength) / 2 < position)
+            return i;
+          else
+            return i - 1;
+        }
+        lastLength = currentLength;
+      }
+      return i32(UTF8::length(str)) - 1; // leave out \n
+    }
+
+    /** @return The width of the parameter UTF-8 string. */
+    virtual i32 getTextWidth(std::StringView text, RichTextSetting richTextSetting, f64 scale = 1) const = 0;
+    virtual usize getWrapIndex(std::StringView text, i32 width, f64 scale = 1) const = 0;
+    virtual i32 getSubstringWidth(std::StringView text, const agui::RichTextData& richTextData, RichTextSetting richTextSetting = RichTextSetting::Enabled, f64 scale = 1) const = 0;
+
+    virtual i32 getSubstringWidth(std::StringView text, i32 caretPosition, RichTextSetting richTextSetting, f64 scale = 1) const
+    {
+      return this.getTextWidth(UTF8::subStr(text, 0, caretPosition), richTextSetting, scale);
+    }
+
+    virtual const char* getFontName() const { return "not-defined"; }
+    /** Sets the font loader for the back end. This will influence the load method. */
+    static void setFontLoader(FontLoader* manager) { Font::loader = manager; }
+
+    /**
+     * @return A pointer to the back end specific font or nullptr if failed and no exception was thrown.
+     * @param fileName The path of the font. Must be compatible with the back end loader.
+     * @param height The height of the font in pixels. */
+    static Font* load(const std::String& fileName,
+                      i32 height,
+                      i32 fontFlags,
+                      f32 borderWidth,
+                      const agui::Color& borderColor)
+    {
+      return Font::loader->loadFont(fileName, height, fontFlags, borderWidth, borderColor);
+    }
+
+    static Font* loadEmpty() { return Font::loader->loadEmptyFont(); }
+    virtual void reload(const std::String& fileName,
+                        i32 height,
+                        i32 fontFlags,
+                        f32 borderWidth,
+                        const agui::Color& borderColor) = 0;
+    /** @return The path of the font. */
+    virtual const std::String& getPath() const = 0;
+
+    class DummyRichTextHandler final : public RichTextHandler
+    {
+    public:
+      virtual void getTextDrawSections(std::StringView, const Font*, RichTextSetting, agui::RichTextData&) override {}
+      virtual void getTextDrawSections(std::StringView,  const Font*, RichTextSetting, std::UniquePtr<agui::RichTextData>&) override {}
+      virtual void getTextDrawSections(std::StringView, const Font*, RichTextSetting) override {}
+    };
+
+    virtual RichTextHandler* getRichTextHandler() const { static DummyRichTextHandler dummy; return &dummy; }
+    Font() {}
+    virtual ~Font() {}
+  };
+}
+
+namespace agui
+{
+  FontLoader* Font::loader = nullptr;
+}

@@ -1,0 +1,196 @@
+// What editors in a session say to each other, and how it is written down:
+// each message is one WebSocket message, a type byte and then its fields --
+// numbers little-endian, strings as their length and their bytes.
+//
+// The game travels as SGF text and the position as a path through its tree,
+// so nothing here knows anything about Go, and the relay (which only passes
+// messages on) doesn't either.
+
+namespace net {
+// Bumped whenever a message changes, so an old editor is told, rather than
+// misreading a new one.
+constexpr u32 PROTOCOL_VERSION = 3;
+
+// The port a session listens on unless told otherwise: an editor hosting one,
+// or the relay.
+constexpr i32 DEFAULT_PORT = 27272;
+
+// The relay the editor offers to join through until told otherwise: the
+// project's own, on NearlyFreeSpeech (see relay/README.md).
+constexpr const char* DEFAULT_RELAY = "ws://kovarexgoeditor.com";
+
+// Room codes on the relay, in letters easy to read out and type -- no 0/O or
+// 1/I. A code ROOM_CODE_LENGTH long is a room someone opened, which has to
+// exist to be joined. One PAIR_KEY_LENGTH long is two people's own room (see
+// Type::Pair), made by whichever of them comes first: too long to guess, so
+// only the two of them can come in.
+constexpr std::StringView CODE_LETTERS     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+constexpr usize           ROOM_CODE_LENGTH = 6;
+constexpr usize           PAIR_KEY_LENGTH  = 20;
+
+// A code of `length` random CODE_LETTERS.
+inline std::String RandomCode(usize length)
+{
+  static mt19937_64 random{ std::RandomDevice{}() };
+  std::String code;
+  for (usize i = 0; i < length; ++i) code << CODE_LETTERS[random() % CODE_LETTERS.size()];
+  return code;
+}
+
+enum class Type : u8 {
+  Hello = 1,     // client -> hub: who I am, the room I want, and my identity
+  Welcome,       // hub -> client: your id, the room, who is here, the game
+  Participants,  // hub -> all: who is here now
+  State,         // any -> hub -> all: the game and the position, after an edit
+  Navigate,      // any -> hub -> all: the position only
+  Stroke,        // any -> hub -> the others: points drawn on the board
+  Refused,       // hub -> client: why you can't join
+  Pair,          // client -> hub -> one other: the key of a room for the two of them
+  Reachable,     // client -> relay: the pair keys whose other halves may come to where I am
+  Moved,         // relay -> client: the other of your pair is in a session now; ask for the key again
+};
+
+struct Participant {
+  u32    id = 0;
+  std::String name;
+  u8     colour = 0;  // an index into the palette every editor has
+  // A random name each editor makes up for itself once, and keeps: how
+  // editors know someone they met before. Anyone can claim anyone's, so it
+  // recognises people but proves nothing -- a pair's room key (see Pair) does.
+  std::String identity;
+
+  bool operator==(const Participant&) const = default;
+};
+
+// The game and where in it everyone is: the child indices from the root.
+struct GameState {
+  std::String      sgf;
+  std::Vector<i32> path;
+};
+
+// Points of a line someone is drawing, in board coordinates -- in points,
+// the corner point's centre at (0, 0) -- so they land in the same place on
+// every screen. Sent as they are drawn, a few at a time.
+struct StrokePart {
+  u32                          stroke = 0;  // the author's own number for the line
+  std::Vector<std::Pair<f32, f32>> points;
+  bool                              finished = false;
+};
+
+class Writer {
+public:
+  Writer(Type type) { this.out << char(type); }
+  Writer& u8(u8 v) { this.out << char(v); return this; }
+
+  Writer& u32(u32 v)
+  {
+    for (i32 i = 0; i < 4; ++i) this.out << char(v >> (i * 8));
+    return this;
+  }
+
+  Writer& f32(f32 v)
+  {
+    u32 bits;
+    std::memcpy(&bits, &v, 4);
+    return this.u32(bits);
+  }
+
+  Writer& str(std::StringView s)
+  {
+    this.u32(u32(s.size()));
+    this.out << s;
+    return this;
+  }
+
+  Writer& path(const std::Vector<i32>& p)
+  {
+    this.u32(u32(p.size()));
+    for (i32 i : p) this.u32(u32(i));
+    return this;
+  }
+
+  Writer& participant(const Participant& p) { return this.u32(p.id).str(p.name).u8(p.colour).str(p.identity); }
+  Writer& state(const GameState& s) { return this.str(s.sgf).path(s.path); }
+  const std::String& bytes() const { return this.out; }
+
+private:
+  std::String out;
+};
+
+// Reads what a Writer wrote. Reading past the end, or anything that doesn't
+// add up, makes it !ok() and every later read a zero -- so a message is read
+// through and then checked once.
+class Reader {
+public:
+  Reader(std::StringView in) : in(in) {}
+  Type     type() { return Type(this.u8()); }
+  u8  u8() { return this.has(1) ? u8(this.in[this.at++]) : 0; }
+
+  u32 u32()
+  {
+    if (!this.has(4)) return 0;
+    u32 v = 0;
+    for (i32 i = 0; i < 4; ++i) v |= u32(u8(this.in[this.at + usize(i)])) << (i * 8);
+    this.at += 4;
+    return v;
+  }
+
+  f32 f32()
+  {
+    const u32 bits = this.u32();
+    f32 v;
+    std::memcpy(&v, &bits, 4);
+    return v;
+  }
+
+  std::String str()
+  {
+    const u32 n = this.u32();
+    if (!this.has(n)) return {};
+    std::String s(this.in.substr(this.at, n));
+    this.at += n;
+    return s;
+  }
+
+  std::Vector<i32> path()
+  {
+    const u32 n = this.u32();
+    std::Vector<i32> p;
+    if (!this.has(usize(n) * 4)) return p;
+    for (u32 i = 0; i < n; ++i) p.push_back(i32(this.u32()));
+    return p;
+  }
+
+  Participant participant()
+  {
+    Participant p;
+    p.id     = this.u32();
+    p.name   = this.str();
+    p.colour = this.u8();
+    p.identity = this.str();
+    return p;
+  }
+
+  GameState state()
+  {
+    GameState s;
+    s.sgf  = this.str();
+    s.path = this.path();
+    return s;
+  }
+
+  bool ok() const { return this.good; }
+
+private:
+  bool has(usize n)
+  {
+    if (this.good && this.in.size() - this.at >= n) return true;
+    this.good = false;
+    return false;
+  }
+
+  std::StringView in;
+  usize           at   = 0;
+  bool             good = true;
+};
+}  // namespace net

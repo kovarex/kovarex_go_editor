@@ -1,0 +1,145 @@
+namespace agui
+{
+  enum class HasText { No, Yes };
+
+  class ProgressBar : public agui::Widget
+  {
+  public:
+    implicit ProgressBar(const ProgressBarStyle* parentStyle = &ProgressBar::defaultStyle,
+                         GuiDirection direction = GuiDirection::Horizontal,
+                         HasText hasText = HasText::No)
+      : style(&this, parentStyle)
+      , direction(direction)
+      , hasText(hasText == HasText::Yes)
+    {}
+    virtual ~ProgressBar() = default;
+
+    virtual void paintComponent(const agui::PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      Rectangle fullRectangle = this.getBarRectangle();
+
+      Color color = this.style.getColor();
+      const ElementImageSet* bar = this.style.getBar();
+      for (const ProgressBarStyle::OtherColor& differentColor : this.style.getOtherColors())
+        if (this.value < differentColor.valueLessThan)
+        {
+          if (differentColor.color)
+            color = *differentColor.color;
+          if (differentColor.bar)
+            bar = &*differentColor.bar;
+          break;
+        }
+
+      // The progress bar - only the complete fraction of length
+      Rectangle clippedRectangle;
+      if (this.direction == GuiDirection::Horizontal)
+        clippedRectangle = Rectangle(0,
+                                     this.reserveSpaceForText() ? this.style.getFont()->getLineHeight() : 0,
+                                     i32(this.getContentWidth() * this.value),
+                                     this.style.getBarWidth());
+      else
+        clippedRectangle = Rectangle(0,
+                                     i32(this.getContentHeight() * (1.0 - this.value)),
+                                     this.style.getBarWidth(),
+                                     this.getContentHeight());
+
+      paintEvent.graphics()->pushClippingRect(&this, clippedRectangle, true);
+      bar->base.draw(paintEvent, fullRectangle, absolutePosition, 1, color);
+      paintEvent.graphics()->popClippingRect();
+
+      if (!this.getText().empty())
+      {
+        Point topLeft;
+
+        topLeft.y = this.style.getEmbedTextInBar()
+                    ? fullRectangle.getHeight() / 2 - this.style.getFont()->getLineHeight() / 2
+                    : this.style.getTopPadding();
+
+        const i32 textWidth = this.style.getFont()->getTextWidth(this.getText(), RichTextSetting::Enabled);
+
+        if (this.style.getHorizontalAlign() == HorizontalAlign::Left)
+          topLeft.x = this.style.getSideTextPadding();
+        else if (this.style.getHorizontalAlign() == HorizontalAlign::Center)
+          topLeft.x = fullRectangle.getWidth() / 2 - textWidth / 2;
+        else if (this.style.getHorizontalAlign() == HorizontalAlign::Right)
+          topLeft.x = fullRectangle.getWidth() - textWidth - this.style.getSideTextPadding();
+
+        paintEvent.graphics()->drawText(topLeft,
+                                        this.getText(),
+                                        this.style.getFontColor(), this.style.getFont(),
+                                        RichTextSetting::Enabled);
+
+        if (const Color* filledColor = this.style.getFilledFontColor())
+        {
+          paintEvent.graphics()->pushClippingRect(&this, clippedRectangle, true);
+          paintEvent.graphics()->drawText(topLeft,
+                                          this.getText(),
+                                          *filledColor, this.style.getFont(),
+                                          RichTextSetting::Enabled);
+          paintEvent.graphics()->popClippingRect();
+        }
+      }
+    }
+
+    virtual void paintBackground(const agui::PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.style.getBackground()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintBackgroundShadow(const agui::PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      // note - while painCompoment is called with offset already including paddings, this is not.
+      Rectangle barRectangle = this.getBarRectangle();
+      barRectangle.x += this.getLeftPadding();
+      barRectangle.y += this.getTopPadding();
+      this.style.getBackground()->shadow.draw(paintEvent, barRectangle, absolutePosition);
+    }
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual void resizeToContents() override
+    {
+      if (this.direction == agui::GuiDirection::Horizontal)
+      {
+        i32 width;
+        if (this.isHorizontallyStretchable())
+          width = this.style.getMinimalWidth();
+        else
+          width = this.hasText ?
+                    std::max(this.style.getFont()->getTextWidth(this.getText(), RichTextSetting::Enabled), this.style.getNaturalWidth()) :
+                    this.style.getNaturalWidth();
+        this.setContentSize(width, (this.reserveSpaceForText() ? this.style.getFont()->getLineHeight() : 0) + this.style.getBarWidth());
+      }
+      else
+        this.setContentSize(this.style.getBarWidth(), this.style.getMinimalHeight());
+    }
+
+    void setValue(f64 value) { this.value = Math::clamp(value, f64(0), f64(1)); }
+    f64 getValue() const { return this.value; }
+    static ProgressBarStyle defaultStyle;
+
+    ProgressBarStyle style;
+  private:
+    Rectangle getBarRectangle() const
+    {
+      if (this.direction == GuiDirection::Horizontal)
+        return Rectangle(0,
+                         this.reserveSpaceForText() ? this.style.getFont()->getLineHeight() : 0,
+                         this.getContentWidth(),
+                         this.style.getBarWidth());
+      else
+        return Rectangle(0, 0, this.style.getBarWidth(), this.getContentHeight());
+    }
+
+    bool reserveSpaceForText() const { return this.hasText && !this.style.getEmbedTextInBar(); }
+
+    f64 value = 0;
+    GuiDirection direction;
+    bool hasText;  // reserve space for text even if the text is empty
+  };
+}
+
+namespace agui
+{
+  ProgressBarStyle ProgressBar::defaultStyle;
+}

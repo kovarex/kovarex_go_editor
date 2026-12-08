@@ -1,0 +1,261 @@
+namespace agui
+{
+  using InvertColors = NamedBool<class InvertColorsTag>;
+}
+
+namespace agui
+{
+  /**
+   * Abstract class for Graphics and drawing methods.
+   *
+   * Must implement:
+   *
+   * _beginPaint
+   * _endPaint
+   * setClippingRectangle
+   * getDisplaySize
+   * getClippingRectangle
+   * drawImage
+   * drawScaledImage
+   * drawText
+   * drawRectangle
+   * drawFilledRectangle
+   * drawImage
+   * drawCircle
+   * drawFilledCircle
+   * drawPixel
+   * drawLine
+   * setTargetImage
+   * resetTargetImage */
+  class Graphics
+  {
+    void setClippedRectangleToLastApplied()
+    {
+      for (i32 i = i32(this.clipStack.size()) - 1; i >= 0; --i)
+        if (this.clipStack[i].applied)
+        {
+          this.setClippingRectangle(this.clipStack[i].rectangle, false);
+          return;
+        }
+      this.setClippingRectangle(Graphics::FULL_SCREEN_RECTANGLE, false);
+    }
+
+    void setForcedClippedRectangleToLastForced() { this.setClippingRectangle(this.getForcedRectangle(), true); }
+  public:
+    Rectangle getForcedRectangle() const
+    {
+      for (i32 i = i32(this.clipStack.size()) - 1; i >= 0; --i)
+        if (this.clipStack[i].force)
+          return this.clipStack[i].rectangle;
+      return Graphics::FULL_SCREEN_RECTANGLE;
+    }
+
+  protected:
+    virtual void setClippingRectangle(const Rectangle& rect, bool force) = 0;
+
+  public:
+    /** Called before a widget is painted. */
+    virtual void _beginPaint() = 0;
+    /** Called after a widget is painted. */
+    virtual void _endPaint() = 0;
+    /** @return The offset used internally to simulate relative painting.
+     * All drawing coordinates must be added to this value. */
+    const Point& getOffset() const { return this.offset; }
+    /** Sets the offset used internally to simulate relative painting.
+     * All drawing coordinates must be added to this value. */
+    void setOffset(const Point& offset) { this.offset = offset; }
+    Graphics() {}
+    virtual ~Graphics() {}
+    /** @return The size of the native display / window. */
+    virtual Dimension getDisplaySize() const = 0;
+    virtual Rectangle getClippingRectangle() = 0;
+
+    virtual bool isClippingRectEmpty()
+    {
+      return this.clipRectangle.getLeft() >= this.clipRectangle.getRight() || this.clipRectangle.getTop() >= this.clipRectangle.getBottom();
+    }
+
+    /** Pushes the parameter rectangle onto the clipping stack.
+     * The resulting clipping rectangle will be an intersection of all the clipping rectangles.
+     * Returns true if this intersection is non-degenerate */
+    bool pushClippingRect(const agui::Widget* widget, Rectangle rect, bool force = false, const agui::Point* customOffset = nullptr)
+    {
+      Rectangle relativeRectangle = Rectangle(rect.x + (customOffset ? customOffset->x : this.getOffset().x),
+                                              rect.y + (customOffset ? customOffset->y : this.getOffset().y), rect.width, rect.height);
+
+      if (this.clipStack.empty() || this.clipRectangle == This::FULL_SCREEN_RECTANGLE)
+      {
+        this.clipRectangle = relativeRectangle;
+        this.clipStack.push_back(agui::Graphics::ClipData{relativeRectangle, false, force});
+        if (force || widget->shouldClipRendering())
+        {
+          this.clipStack.back().applied = true;
+          this.setClippingRectangle(this.clipRectangle, force);
+        }
+        return !this.isClippingRectEmpty();
+      }
+
+      this.clipRectangle &= relativeRectangle;
+
+      this.clipStack.push_back(agui::Graphics::ClipData{this.clipRectangle, false, force});
+      if (force || widget->shouldClipRendering())
+      {
+        this.clipStack.back().applied = true;
+        this.setClippingRectangle(this.clipRectangle, force);
+      }
+
+      return !this.isClippingRectEmpty();
+    }
+
+    /** Pushes full screen rect on the stack and enables the full screen for drawing.
+     * This overwrites the drawing restrictions on the stack.*/
+    void pushFullScreenClippingRect()
+    {
+      this.clipRectangle = Graphics::FULL_SCREEN_RECTANGLE;
+      this.clipStack.push_back(agui::Graphics::ClipData{ Graphics::FULL_SCREEN_RECTANGLE, true, true });
+      this.setClippingRectangle(Graphics::FULL_SCREEN_RECTANGLE, true);
+    }
+
+    void popClippingRect()
+    {
+      assert(!this.clipStack.empty());
+      bool lastWasForced = this.clipStack.back().force;
+      bool lastApplied = this.clipStack.back().applied;
+      this.clipStack.pop_back();
+
+      // When the last order was forced, we need to set the forced clipping state to the value
+      // it was before this order was execute, and it was the value of the last forced command from the stack.
+      if (lastWasForced)
+        this.setForcedClippedRectangleToLastForced();
+      if (lastApplied)
+        this.setClippedRectangleToLastApplied();
+
+      // The forced clipping rectangle is set correctly now, but the internal clipRect needs to be updated as well
+      if (!this.clipStack.empty())
+        this.clipRectangle = this.clipStack.back().rectangle;
+    }
+
+    void clearClippingStack()
+    {
+      this.clipStack.clear();
+      this.clipRectangle = Graphics::FULL_SCREEN_RECTANGLE;
+      this.setClippingRectangle(this.clipRectangle, true);
+    }
+
+    virtual void drawImage(const Image* bmp,
+                           const Point& position,
+                           const Point& regionStart,
+                           const Dimension& regionSize,
+                           const f32& opacity = 1.0f) = 0;
+    virtual void drawTintedImage(const Image* bmp,
+                                 const Point& position,
+                                 const Point& regionStart,
+                                 const Dimension& regionSize,
+                                 const Color& tint,
+                                 const f32& opacity = 1.0f) = 0;
+    virtual void drawImage(const Image* bmp,
+                           const Point& position,
+                           const f32& opacity = 1.0f,
+                           InvertColors invertColors = InvertColors::False) = 0;
+    virtual void drawScaledImage(const Image* bmp,
+                                 const Point& position,
+                                 const Dimension& scale,
+                                 const f32& opacity = 1.0f,
+                                 InvertColors invertColors = InvertColors::False) = 0;
+    virtual void drawScaledImageRegion(const Image* bmp,
+                                       const Point& position,
+                                       const Dimension& scale,
+                                       const agui::Rectangle& imageRegion,
+                                       const f32& opacity = 1.0f,
+                                       InvertColors invertColors = InvertColors::False) = 0;
+    virtual void drawScaledTintedImage(const Image* bmp,
+                                       const Point& position,
+                                       const Dimension& scale,
+                                       const Color& tint,
+                                       const f32& opacity = 1.0f,
+                                       InvertColors invertColors = InvertColors::False) = 0;
+    virtual void drawScaledRotatedTintedImage(const Image* bmp,
+                                              f64 centerX, f64 centerY,
+                                              const f32 orientation,
+                                              const Point& regionStart,
+                                              const Dimension& regionScale,
+                                              const Dimension& scale,
+                                              const Color& tint,
+                                              const f32& opacity = 1.0f) = 0;
+
+    /* Draws a UTF8 encoded string.
+     * @param position Where to text's top left pixel will be.
+     * It may also be the center or end of the text depending on the alignment. */
+    virtual void drawText(const Point& position,
+                          const std::String& text,
+                          const Color& color,
+                          const Font* font,
+                          agui::RichTextSetting richTextSetting,
+                          HorizontalAlign align = HorizontalAlign::Left,
+                          const TextHighlightErrorColors& highlightColors = TextHighlightErrorColors::defaults(),
+                          HighlightedText highlighted = HighlightedText::False,
+                          f32 scale = 1.0f,
+                          VerticalAlign verticalAlign = VerticalAlign::Top,
+                          f32 orientation = 0.0f) = 0;
+
+    virtual void drawTextLines(const Point& position,
+                               std::StringView text,
+                               const Color& color,
+                               const Font* font,
+                               agui::RichTextSetting richTextSetting = agui::RichTextSetting::Enabled,
+                               HorizontalAlign align = HorizontalAlign::Left) = 0;
+
+    virtual void drawTextLines(const ResizableText& text,
+                               std::Vector<std::Pair<usize, agui::Point>>& linePositions,
+                               const Font* font,
+                               const Color& color,
+                               const agui::TextHighlightErrorColors& highlightColors = agui::TextHighlightErrorColors::defaults())
+    {
+      for (const auto& line : linePositions)
+        this.drawText(line.second, std::String(text.lines()[line.first]), color, font, text.getRichTextSetting(), HorizontalAlign::Left, highlightColors);
+    }
+
+    virtual void drawRectangle(const Rectangle& rect, const Color& color, i32 width = 1) = 0; // Draws the outline of a rectangle
+    virtual void drawFilledRectangle(const Rectangle& rect, const Color& color) = 0;
+    virtual void drawFilledTriangle(const Point& a, const Point& b, const Point& c, const Color& color) = 0;
+    virtual void drawCircle(const Point& center, f32 radius, const Color& color, f64 width = 1) = 0;
+    virtual void drawFilledCircle(const Point& center, f32 radius, const Color& color) = 0;
+    virtual void drawFilledPieSlice(const Point& center, f32 radius, f32 startTheta, f32 deltaTheta, const Color& color) = 0;
+    virtual void drawPixel(const Point& point, const Color& color) = 0;
+    virtual void drawLine(const Point& start, const Point& end, const Color& color, f32 thickness = 1.0) = 0;
+    virtual void drawPolyline(const std::Vector<Point>& points, const Color& color, f32 width = 0) = 0;
+    virtual void blurRectangle(const Rectangle& rect, f32 intensity) = 0;
+    virtual void drawGradientBorderOverlay(const Rectangle& rect) = 0;
+
+    virtual void beginEffect() {}
+    virtual void endEffect(const agui::Effect* effect, f32 opacity) { (void)effect; (void)opacity; }
+    virtual Rectangle rectangleForCentering(const Widget&) { return Rectangle(Point(0, 0), this.getDisplaySize()); }
+    virtual void setTint(const agui::Color& color) = 0;
+    virtual agui::Color getTint() = 0;
+    void setClippingRectangleToTheLastForced() { this.clipRectangle = this.getForcedRectangle(); }
+
+    static const Rectangle FULL_SCREEN_RECTANGLE; // magic value signaling that there is no clip
+  private:
+    struct ClipData
+    {
+      Rectangle rectangle;
+      bool applied;
+      bool force;
+    };
+
+    std::Vector<ClipData> clipStack;
+    Rectangle clipRectangle;
+    Point offset;
+  public:
+    bool debugView = false;
+    bool shadowView = true;
+    bool glowView = true;
+
+    std::Vector<std::Pair<usize, Point>> scratchLinePositions;
+  };
+}
+
+namespace agui
+{
+  const Rectangle Graphics::FULL_SCREEN_RECTANGLE = Rectangle(-1, 0, 0, 0);
+}

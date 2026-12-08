@@ -1,0 +1,130 @@
+namespace agui
+{
+  class TextBoxStyle : public Style
+  {
+  private:
+  public:
+    TextBoxStyle(const TextBoxStyle* parent = nullptr)
+      : TextBoxStyle(nullptr, parent)
+    {}
+
+    TextBoxStyle(TextBox* relatedWidget, const TextBoxStyle* parent)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    virtual ~TextBoxStyle() = default;
+    const TextBoxStyle* getParent() const { return static_cast<const TextBoxStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.font)
+        this.addStyleComment(result, "font", std::String(this.font->getFontName()), this.propertyStatus(comparedWith, &TextBoxStyle::font));
+      if (this.fontColor)
+        this.addStyleComment(result, "font_color", this.fontColor->str(), this.propertyStatus(comparedWith, &TextBoxStyle::fontColor));
+      if (this.selectionBackgroundColor)
+        this.addStyleComment(result, "selection_background_color", this.selectionBackgroundColor->str(), this.propertyStatus(comparedWith, &TextBoxStyle::selectionBackgroundColor));
+      if (this.defaultBackground && this.parent)
+        this.addStyleComment(result, "default_background", "redefined", this.propertyStatus(comparedWith, &TextBoxStyle::defaultBackground));
+      if (this.activeBackground && this.parent)
+        this.addStyleComment(result, "active_background", "redefined", this.propertyStatus(comparedWith, &TextBoxStyle::activeBackground));
+      if (this.gameControllerHoveredBackground && this.parent)
+        this.addStyleComment(result, "game_controller_hovered_background", "redefined", this.propertyStatus(comparedWith, &TextBoxStyle::gameControllerHoveredBackground));
+      if (this.disabledBackground && this.parent)
+        this.addStyleComment(result, "disabled_background", "redefined", this.propertyStatus(comparedWith, &TextBoxStyle::disabledBackground));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.font = nullptr;
+      this.fontColor.reset();
+      this.disabledFontColor.reset();
+      this.selectionBackgroundColor.reset();
+      this.defaultBackground.reset();
+      this.activeBackground.reset();
+      this.gameControllerHoveredBackground.reset();
+      this.disabledBackground.reset();
+      this.richTextSetting.reset();
+      this.richTextHighlightErrorColor.reset();
+      this.richTextHighlightWarningColor.reset();
+      this.richTextHighlightOkColor.reset();
+      this.selectedRichTextHighlightErrorColor.reset();
+      this.selectedRichTextHighlightWarningColor.reset();
+      this.selectedRichTextHighlightOkColor.reset();
+    }
+
+    const Font* getFont() const { return this.getProperty(&TextBoxStyle::font); }
+
+    void setFont(const Font* font)
+    {
+      this.setProperty(&TextBoxStyle::font, font);
+      if (this.relatedWidget)
+        static_cast<TextBox*>(this.relatedWidget)->onTextSettingsChanged();
+    }
+
+    const Color& getFontColor() const { return *this.getProperty(&TextBoxStyle::fontColor); }
+    void setFontColor(const Color& fontColor) { this.fontColor.reset(new Color(fontColor)); }
+    const Color& getDisabledFontColor() const { return *this.getProperty(&TextBoxStyle::disabledFontColor); }
+    void setDisabledFontColor(const Color& disabledFontColor) { this.disabledFontColor.reset(new Color(disabledFontColor)); }
+    const Color& getSelectionBackgroundColor() const { return *this.getProperty(&TextBoxStyle::selectionBackgroundColor); }
+    void setSelectionBackgroundColor(const Color& selectionBackgroundColor) { this.selectionBackgroundColor.reset(new Color(selectionBackgroundColor)); }
+    virtual const ElementImageSet* getDefaultBackground() const { return this.getProperty(&TextBoxStyle::defaultBackground); }
+    virtual void setDefaultBackground(const ElementImageSet& defaultBackground) { this.defaultBackground.reset(new ElementImageSet(defaultBackground)); }
+    virtual const ElementImageSet* getActiveBackground() const { return this.getProperty(&TextBoxStyle::activeBackground); }
+    virtual void setActiveBackground(const ElementImageSet& activeBackground) { this.activeBackground.reset(new ElementImageSet(activeBackground)); }
+    virtual const ElementImageSet* getGameControllerHoveredBackground() const { return this.getProperty(&TextBoxStyle::gameControllerHoveredBackground); }
+    virtual void setGameControllerHoveredBackground(const ElementImageSet& gameControllerHoveredBackground) { this.gameControllerHoveredBackground.reset(new ElementImageSet(gameControllerHoveredBackground)); }
+    virtual const ElementImageSet* getDisabledBackground() const { return this.getProperty(&TextBoxStyle::disabledBackground); }
+    virtual void setDisabledBackground(const ElementImageSet& disabledBackground) { this.disabledBackground.reset(new ElementImageSet(disabledBackground)); }
+    const RichTextSetting& getRichTextSettings() const { return *this.getProperty(&TextBoxStyle::richTextSetting); }
+
+    void setRichTextSettings(const RichTextSetting& settings)
+    {
+      this.richTextSetting.reset(new RichTextSetting(settings));
+      if (this.relatedWidget)
+        static_cast<TextBox*>(this.relatedWidget)->onTextSettingsChanged();
+    }
+
+    const Color& getRichTextHighlightErrorColor() const { return *this.getProperty(&TextBoxStyle::richTextHighlightErrorColor); }
+    void setRichTextHighlightErrorColor(const Color& color) { this.richTextHighlightErrorColor.reset(new Color(color)); }
+    const Color& getRichTextHighlightWarningColor() const { return *this.getProperty(&TextBoxStyle::richTextHighlightWarningColor); }
+    void setRichTextHighlightWarningColor(const Color& color) { this.richTextHighlightWarningColor.reset(new Color(color)); }
+    const Color& getRichTextHighlightOkColor() const { return *this.getProperty(&TextBoxStyle::richTextHighlightOkColor); }
+    void setRichTextHighlightOkColor(const Color& color) { this.richTextHighlightOkColor.reset(new Color(color)); }
+    const Color& getSelectedRichTextHighlightErrorColor() const { return *this.getProperty(&TextBoxStyle::selectedRichTextHighlightErrorColor); }
+    void setSelectedRichTextHighlightErrorColor(const Color& color) { this.selectedRichTextHighlightErrorColor.reset(new Color(color)); }
+    const Color& getSelectedRichTextHighlightWarningColor() const { return *this.getProperty(&TextBoxStyle::selectedRichTextHighlightWarningColor); }
+    void setSelectedRichTextHighlightWarningColor(const Color& color) { this.selectedRichTextHighlightWarningColor.reset(new Color(color)); }
+    const Color& getSelectedRichTextHighlightOkColor() const { return *this.getProperty(&TextBoxStyle::selectedRichTextHighlightOkColor); }
+    void setSelectedRichTextHighlightOkColor(const Color& color) { this.selectedRichTextHighlightOkColor.reset(new Color(color)); }
+
+    virtual void setParent(const Style* parent) override
+    {
+      super::setParent(parent);
+
+      if (this.relatedWidget)
+        static_cast<TextBox*>(this.relatedWidget)->onTextSettingsChanged();
+    }
+
+  private:
+    const Font* font = nullptr;
+    std::UniquePtr<Color> fontColor;
+    std::UniquePtr<Color> disabledFontColor;
+    std::UniquePtr<Color> selectionBackgroundColor;
+    std::UniquePtr<ElementImageSet> defaultBackground;
+    std::UniquePtr<ElementImageSet> activeBackground;
+    std::UniquePtr<ElementImageSet> gameControllerHoveredBackground;
+    std::UniquePtr<ElementImageSet> disabledBackground;
+    std::UniquePtr<RichTextSetting> richTextSetting;
+    std::UniquePtr<Color> richTextHighlightErrorColor;
+    std::UniquePtr<Color> richTextHighlightWarningColor;
+    std::UniquePtr<Color> richTextHighlightOkColor;
+    std::UniquePtr<Color> selectedRichTextHighlightErrorColor;
+    std::UniquePtr<Color> selectedRichTextHighlightWarningColor;
+    std::UniquePtr<Color> selectedRichTextHighlightOkColor;
+  };
+}

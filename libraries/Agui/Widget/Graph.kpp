@@ -1,0 +1,540 @@
+namespace agui
+{
+  class Graph final : public Widget
+  {
+    class AxisLabel
+    {
+    public:
+      AxisLabel(Label* const label, const f32 normalizedPosition, const f32 absolutePosition)
+        : label(label)
+        , normalizedPosition(normalizedPosition)
+        , absolutePosition(absolutePosition) {}
+
+      Label* label;
+      f32 normalizedPosition;
+      f32 absolutePosition;
+    };
+
+  public:
+    class GraphSeries
+    {
+    public:
+      std::String label; //translated label
+      std::Vector<f32> values;
+    };
+
+    class AdditionalXMarkData
+    {
+    public:
+      AdditionalXMarkData(u32 sampleIndex, agui::Color color, std::String toolTipCaption = "", std::String toolTipText = "")
+        : sampleIndex(sampleIndex)
+        , color(color)
+        , toolTipCaption(std::move(toolTipCaption))
+        , toolTipText(std::move(toolTipText))
+      {}
+
+      u32 sampleIndex;
+      agui::Color color;
+      std::String toolTipCaption, toolTipText;
+    };
+
+    Graph(u32 sampleCount,
+          std::Function<std::String(f32)> verticalLabelFormatter,
+          std::Function<std::String(u32)> horizontalLabelFormatter,
+          std::Function<std::String(f32, u32)> tooltipFormater,
+          const GraphStyle* parentStyle = nullptr)
+      : style(&this, parentStyle ? parentStyle : &Graph::defaultStyle)
+      , verticalLabelFormatter(verticalLabelFormatter)
+      , horizontalLabelFormatter(horizontalLabelFormatter)
+      , tooltipFormater(tooltipFormater)
+      , sampleCount(sampleCount)
+    {
+      this.update();
+    }
+
+    ~Graph() { this.removeGraphToolTip(); }
+    virtual Style* getStyle() override { return &this.style; }
+
+    void setValues(std::Vector<GraphSeries>&& values)
+    {
+      this.seriesData = std::move(values);
+
+      //we don't use minimum value for now, but some of the logic for it is already implemented.
+      this.minimumValue = 0;
+      this.maximumValue = 0;
+      for (auto& outerVector : this.seriesData)
+        for (auto& value : outerVector.values)
+        {
+          this.minimumValue = std::min(this.minimumValue, value);
+          this.maximumValue = std::max(this.maximumValue, value);
+        }
+
+      this.repositionLables();
+      this.calculateHighlitedData();
+
+      if (this.highlightedDataSeriesManualIndex != -1 &&
+          usize(this.highlightedDataSeriesManualIndex) >= this.seriesData.size())
+        this.highlightedDataSeriesManualIndex = -1;
+    }
+
+    // manually highlight series, independent of hover highlight, -1 to clear
+    void highlightSeries(i32 i)
+    {
+      if (i < 0)
+        this.highlightedDataSeriesManualIndex = -1;
+      if (usize(i) < this.seriesData.size())
+        this.highlightedDataSeriesManualIndex = i;
+    }
+
+    void forceTooltipUpdate() { this.tooltipUpdateRequested = true; }
+  protected:
+    virtual void logic(f64 timeElapsed) override
+    {
+      super::logic(timeElapsed);
+
+      if (this.tooltipUpdateRequested)
+      {
+        if (this.toolTip)
+          this.calculateHighlitedData();
+        this.tooltipUpdateRequested = false;
+      }
+    }
+
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point&) override
+    {
+      // The grid lines extend to the top and to the right out of the graph area proper.
+      const i32 rightEdge = this.getContentRectangle().getRight();
+      const i32 topEdge = this.getContentRectangle().getTop();
+
+      //paint grid lines
+      u32 loops = std::floor(f64(this.graphRectangle.getHeight()) / this.style.getMinimalVerticalLabelSpacing());
+      for (u32 i = 0; i <= loops; i++)
+      {
+        const f32 absolutePosition = this.graphRectangle.getBottom() - (i * this.adjustedVerticalLabelSpacing);
+        paintEvent.graphics()->drawLine(Point(this.graphRectangle.getLeft(), absolutePosition),
+                                        Point(rightEdge, absolutePosition), this.style.getGridLinesColor(), 1);
+      }
+
+      loops = std::floor(f64(this.graphRectangle.getWidth()) / this.style.getMinimalHorizontalLabelSpacing());
+      for (u32 i = 0; i <= loops; i++)
+      {
+        const f32 absolutePosition = this.graphRectangle.getRight() - (i * this.adjustedHorizontalLabelSpacing);
+        paintEvent.graphics()->drawLine(Point(absolutePosition, topEdge),
+                                        Point(absolutePosition, this.graphRectangle.getBottom()), this.style.getGridLinesColor(), 1);
+      }
+
+      //paint highlights
+      const f64 widthPerValue = this.getWidthPerValue();
+      if (this.seriesData.empty())
+        return;
+
+      //paint additional highlights first, under everything else
+      for (const AdditionalXMarkData& additionalMark : this.additionalXMarks)
+      {
+        if (additionalMark.sampleIndex > this.sampleCount)
+          continue;
+        const f32 absolutePosition = this.graphRectangle.getLeft() + additionalMark.sampleIndex * widthPerValue;
+        paintEvent.graphics()->drawLine(Point(absolutePosition, this.graphRectangle.getTop()),
+                                        Point(absolutePosition, this.graphRectangle.getBottom()), additionalMark.color);
+      }
+
+      //paint mouse highlight
+      if (this.highlightedXIndex != -1)
+      {
+        const f32 absolutePosition = this.graphRectangle.getLeft() + (this.highlightedXIndex * widthPerValue);
+        paintEvent.graphics()->drawLine(Point(absolutePosition, this.graphRectangle.getTop()),
+                                        Point(absolutePosition, this.graphRectangle.getBottom()), this.style.getGuideLinesColor(), 1);
+      }
+      if (this.mouseY > this.graphRectangle.getTop() && this.mouseY < this.graphRectangle.getBottom())
+      {
+        paintEvent.graphics()->drawLine(Point(this.graphRectangle.getLeft(), this.mouseY),
+                                        Point(this.graphRectangle.getRight(), this.mouseY), this.style.getGuideLinesColor(), 1);
+      }
+
+      //paint graph lines
+      for (i32 j = 0; j < i32(this.seriesData.size()) && j < i32(this.style.getLineColors().size()); ++j)
+        this.paintDataSeries(paintEvent, j, false);
+
+      //repaint selected line and circle
+      if (this.highlightedDataSeriesIndex != -1 && this.highlightedXIndex != -1)
+      {
+        const i32 shift = i32(this.sampleCount) - i32(this.seriesData[this.highlightedDataSeriesIndex].values.size());
+        const i32 highlightedXDataIndex = this.highlightedXIndex - shift;
+
+        this.paintDataSeries(paintEvent, this.highlightedDataSeriesIndex, true);
+        const Point center = Point(this.graphRectangle.getLeft() + (this.highlightedXIndex * widthPerValue),
+                                   this.yValueToPixelPosition(this.seriesData[this.highlightedDataSeriesIndex].values[highlightedXDataIndex]));
+        paintEvent.graphics()->drawFilledCircle(center, this.style.getSelectionDotRadius(), this.style.getLineColors()[this.highlightedDataSeriesIndex]);
+        paintEvent.graphics()->drawFilledCircle(center, Gui::scale*1, this.style.getGuideLinesColor());
+        paintEvent.graphics()->drawCircle(center, this.style.getSelectionDotRadius(), this.style.getGuideLinesColor());
+      }
+      else if (this.highlightedXMarkIndex != -1 && this.highlightedXMarkIndex < i32(this.additionalXMarks.size()))
+      {
+        const f32 xPosition = this.graphRectangle.getLeft() + this.additionalXMarks[this.highlightedXMarkIndex].sampleIndex * widthPerValue;
+        const agui::Color& color = this.additionalXMarks[this.highlightedXMarkIndex].color;
+
+        for (i32 x = i32(xPosition - 1); x <= i32(xPosition + 1); ++x)
+          paintEvent.graphics()->drawLine(Point(x, this.graphRectangle.getTop()), Point(x, this.graphRectangle.getBottom()), color);
+
+        const Point center = Point{i32(xPosition), this.mouseY};
+        paintEvent.graphics()->drawFilledCircle(center, this.style.getSelectionDotRadius(), color);
+        paintEvent.graphics()->drawFilledCircle(center, Gui::scale * 1, this.style.getGuideLinesColor());
+        paintEvent.graphics()->drawCircle(center, this.style.getSelectionDotRadius(), this.style.getGuideLinesColor());
+      }
+
+      //highlight override, doesn't have X marker
+      if (this.highlightedDataSeriesManualIndex != -1)
+        this.paintDataSeries(paintEvent, this.highlightedDataSeriesManualIndex, true);
+
+      //todo: paint tileset
+
+      //todo: paint tooltip (?)
+    }
+
+    virtual void paintBackground(const PaintEvent& event, const agui::Point&) override
+    {
+      event.graphics()->drawFilledRectangle(this.getSizeRectangle(), this.style.getBackgroundColor());
+    }
+
+    virtual void onSizeChanged(Dimension originalSize) override
+    {
+      super::onSizeChanged(originalSize);
+      this.update();
+    }
+
+    virtual bool mouseMove(const MouseEvent& mouseEvent) override
+    {
+      this.mouseX = mouseEvent.getPosition().x;
+      this.mouseY = mouseEvent.getPosition().y;
+      if (this.toolTip)
+        this.toolTip->centerOnMouse();
+      this.calculateHighlitedData();
+      return true;
+    }
+
+    virtual bool mouseLeave(const MouseEvent&) override
+    {
+      this.mouseX = 0;
+      this.mouseY = 0;
+      this.removeGraphToolTip();
+      return true;
+    }
+
+    virtual void flagForDestruction() override
+    {
+      super::flagForDestruction();
+      this.removeGraphToolTip();
+    }
+
+    virtual void reapplySubStyles() override
+    {
+      for (auto& label : this.horizontalLabels)
+        label.label->style.setParent(this.style.getHorizontalLabelStyle());
+      for (auto& label : this.verticalLabels)
+        label.label->style.setParent(this.style.getVerticalLabelStyle());
+      super::reapplySubStyles();
+    }
+
+  private:
+    //destroy and recreate labels. Should be used when the size changes and we might end up having a different number of labels
+    void recreateLabels()
+    {
+      this.clear();
+      this.horizontalLabels.clear();
+      this.verticalLabels.clear();
+
+      //adjust the spacing so the last value is always at the end of the graph
+      this.adjustedVerticalLabelSpacing = f64(this.graphRectangle.getHeight()) /
+                                           std::floor(f64(this.graphRectangle.getHeight()) / this.style.getMinimalVerticalLabelSpacing());
+      this.adjustedHorizontalLabelSpacing = f64(this.graphRectangle.getWidth()) /
+                                             std::floor(f64(this.graphRectangle.getWidth()) / this.style.getMinimalHorizontalLabelSpacing());
+
+      if (this.graphRectangle.getHeight() > 0)
+      {
+        u32 loops = std::floor(f64(this.graphRectangle.getHeight()) / this.style.getMinimalVerticalLabelSpacing()) + 1;
+        for (u32 i = 0; i < loops; i++)
+        {
+          f32 absolutePosition = this.graphRectangle.getBottom() - (i * this.adjustedVerticalLabelSpacing);
+          Label* label = agui::hold(new Label("0", this.style.getVerticalLabelStyle()));
+          this.verticalLabels.emplace_back(label,
+                                           (f64(this.graphRectangle.getBottom()) - absolutePosition) / this.graphRectangle.getHeight(),
+                                           absolutePosition);
+          this << *label;
+        }
+      }
+
+      if (this.graphRectangle.getWidth() > 0)
+      {
+        u32 loops = std::floor(f64(this.graphRectangle.getWidth()) / this.style.getMinimalHorizontalLabelSpacing()) + 1;
+        for (u32 i = 0; i < loops; i++)
+        {
+          f32 absolutePosition = this.graphRectangle.getRight() - (i * this.adjustedHorizontalLabelSpacing);
+          Label* label = agui::hold(new Label("0", this.style.getHorizontalLabelStyle()));
+          this.horizontalLabels.emplace_back(label,
+                                             (f64(this.graphRectangle.getRight()) - absolutePosition) / this.graphRectangle.getWidth(),
+                                             absolutePosition);
+          this << *label;
+        }
+      }
+
+      this.repositionLables();
+    }
+
+    //labels change their position based on their content. This should be called every time the data changes.
+    void repositionLables()
+    {
+      if (this.maximumValue == 0 || this.seriesData.empty())
+      {
+        for (const AxisLabel& axisLabel : this.verticalLabels)
+          axisLabel.label->setRender(false);
+        for (const AxisLabel& axisLabel : this.horizontalLabels)
+          axisLabel.label->setRender(false);
+
+        return;
+      }
+
+      for (const AxisLabel& axisLabel : this.verticalLabels)
+      {
+        axisLabel.label->setText(this.verticalLabelFormatter(this.minimumValue + axisLabel.normalizedPosition * (this.maximumValue - this.minimumValue)));
+        axisLabel.label->resizeToContents();
+        axisLabel.label->setLocation(std::max(0, i32(this.style.getVerticalLabelsMargin()) - axisLabel.label->getRequiredWidth()),
+                                     axisLabel.absolutePosition - axisLabel.label->getRequiredHeight() / 2);
+        axisLabel.label->setRender(true);
+      }
+      assert(this.sampleCount > 1);
+      for (const AxisLabel& axisLabel : this.horizontalLabels)
+      {
+        axisLabel.label->setText(this.horizontalLabelFormatter(std::round(axisLabel.normalizedPosition * (this.sampleCount - 1))));
+        axisLabel.label->resizeToContents();
+        axisLabel.label->setLocation(axisLabel.absolutePosition - axisLabel.label->getRequiredWidth() / 2, this.graphRectangle.getBottom());
+        axisLabel.label->setRender(true);
+      }
+    }
+
+    // used to recalculated highlightedXIndex and highlightedDataSeriesIndex
+    void calculateHighlitedData()
+    {
+      this.highlightedXIndex = -1;
+      this.highlightedDataSeriesIndex = -1;
+      this.highlightedXMarkIndex = -1;
+      this.highlightedYPosition = -std::Limits<f32>::infinity();
+
+      if (this.maximumValue == 0 || this.seriesData.empty())
+        return;
+
+      this.repositionLables();
+
+      const f32 currentHighlightedPreciseXIndex = (this.mouseX - this.graphRectangle.getLeft() + 1) / this.getWidthPerValue();
+      const i32 currentHighlightedXIndex = std::round(currentHighlightedPreciseXIndex);
+
+      if (currentHighlightedXIndex >= 0 && u32(currentHighlightedXIndex) < this.sampleCount)
+      {
+        const f32 currentHighlightedYValue = this.mouseY;
+        this.highlightedYPosition = currentHighlightedYValue;
+
+        if (currentHighlightedYValue >= this.graphRectangle.getTop() &&
+            currentHighlightedYValue < this.graphRectangle.getTop() + this.graphRectangle.getHeight())
+        {
+          this.highlightedXIndex = currentHighlightedXIndex;
+          this.highlightedDataSeriesIndex = -1;
+
+          const f64 dataLineHighlightDistance = f64(this.style.getDataLineHighlightDistance());
+          f32 minDiff = std::Limits<f32>::max();
+          //search for the nearest index
+          for (i32 j = 0; j < i32(this.seriesData.size()) && j < i32(this.style.getLineColors().size()); ++j)
+          {
+            if (this.seriesData[j].values.size() <= 1)
+              continue;
+            const i32 shift = i32(this.sampleCount) - i32(this.seriesData[j].values.size());
+            const i32 i = this.highlightedXIndex - shift;
+            if (i >= 0)
+            {
+              f32 diff = std::fabs(currentHighlightedYValue - this.yValueToPixelPosition(this.seriesData[j].values[i]));
+              if (diff < minDiff &&
+                  diff < dataLineHighlightDistance)
+              {
+                this.highlightedDataSeriesIndex = j;
+                minDiff = diff;
+              }
+            }
+          }
+
+          // see if one of the marks is closer to the cursor
+          // translate minDiff from y-axis scaling to x-axis scaling
+          minDiff /= ((this.maximumValue - this.minimumValue) / this.graphRectangle.getHeight()) * this.getWidthPerValue();
+
+          for (i32 j = 0; j < i32(this.additionalXMarks.size()); ++j)
+          {
+            if (this.additionalXMarks[j].toolTipCaption.empty())
+              continue;
+            f32 diff = std::fabs(this.additionalXMarks[j].sampleIndex - currentHighlightedPreciseXIndex);
+            if (diff < minDiff &&
+                diff < dataLineHighlightDistance / this.getWidthPerValue())
+            {
+              this.highlightedXIndex = -1;
+              this.highlightedDataSeriesIndex = -1;
+              this.highlightedXMarkIndex = j;
+              minDiff = diff;
+            }
+          }
+        }
+      }
+
+      if (this.highlightedDataSeriesIndex != -1 && this.highlightedXIndex != -1)
+      {
+        const i32 shift = i32(this.sampleCount) - i32(this.seriesData[this.highlightedDataSeriesIndex].values.size());
+        const i32 highlightedXDataIndex = this.highlightedXIndex - shift;
+        this.createGraphToolTip();
+
+        this.toolTip->caption = this.seriesData[this.highlightedDataSeriesIndex].label;
+        this.toolTip->text = this.tooltipFormater(this.seriesData[this.highlightedDataSeriesIndex].values[highlightedXDataIndex],
+                                                       this.sampleCount - 1 - this.highlightedXIndex);
+        if (this.tooltipCaptionColor)
+          this.toolTip->captionColor = this.tooltipCaptionColor(this.highlightedDataSeriesIndex);
+        else
+          this.toolTip->captionColor.reset();
+        this.toolTip->updateContent();
+      }
+      else if (this.highlightedXMarkIndex != -1)
+      {
+        this.createGraphToolTip();
+
+        this.toolTip->caption = this.additionalXMarks[this.highlightedXMarkIndex].toolTipCaption;
+        this.toolTip->text = this.additionalXMarks[this.highlightedXMarkIndex].toolTipText;
+
+        this.toolTip->updateContent();
+      }
+      else
+        this.removeGraphToolTip();
+    }
+
+    f64 getWidthPerValue() const { return f64(this.graphRectangle.getWidth()) / f64(this.sampleCount - 1); }
+
+    f64 yValueToPixelPosition(f32 value) const
+    {
+      if (this.maximumValue == 0 || this.maximumValue - this.minimumValue == 0)
+        return f64(this.graphRectangle.getHeight() - 1) + this.graphRectangle.getTop();
+
+      return (1 - f64(value - this.minimumValue) / f64(this.maximumValue - this.minimumValue)) *
+             f64(this.graphRectangle.getHeight() - 1) + this.graphRectangle.getTop();
+    }
+
+    void paintDataSeries(const PaintEvent& paintEvent, i32 series, const bool highlight)
+    {
+      if (this.seriesData[series].values.size() <= 1)
+        return;
+      const i32 shift = i32(this.sampleCount) - i32(this.seriesData[series].values.size());
+
+      std::Vector<Point> points;
+      points.reserve(this.sampleCount - shift + 1);
+
+      for (i32 i = shift; i < i32(this.sampleCount); ++i)
+      {
+        points.emplace_back(i32(i * this.getWidthPerValue()) + this.graphRectangle.getLeft(),
+          i32(this.yValueToPixelPosition(this.seriesData[series].values[i - shift])));
+      }
+
+      //to avoid jitter, this should be using floats
+      paintEvent.graphics()->drawPolyline(points, this.style.getLineColors()[series]);
+
+      if (highlight)
+      {
+        //paint one above and one below
+        for (usize i = 0; i < points.size(); i++)
+          points[i].y -= 1;
+        paintEvent.graphics()->drawPolyline(points, this.style.getLineColors()[series]);
+        for (usize i = 0; i < points.size(); i++)
+          points[i].y += 2;
+        paintEvent.graphics()->drawPolyline(points, this.style.getLineColors()[series]);
+      }
+    }
+
+    void createGraphToolTip()
+    {
+      if (!this.toolTip)
+        this.toolTip = new ToolTip();
+    }
+
+    void removeGraphToolTip()
+    {
+      if (!this.toolTip)
+        return;
+      this.toolTip->flagForDestruction();
+      this.toolTip = nullptr;
+    }
+
+    void update()
+    {
+      const Rectangle contentRectangle = this.getContentRectangle();
+      const LabelStyle* labelStyle = this.style.getVerticalLabelStyle();
+      u32 widestVerticalLabel = 0;
+      if (this.minimumValue != 0 || this.maximumValue != 0)
+        widestVerticalLabel = std::max(Label::getWidthToFit(labelStyle, this.verticalLabelFormatter(this.minimumValue)),
+                                       Label::getWidthToFit(labelStyle, this.verticalLabelFormatter(this.maximumValue)));
+      const u32 verticalLabelsMargin = std::max(this.style.getVerticalLabelsMargin(), widestVerticalLabel);
+
+      this.graphRectangle = Rectangle(contentRectangle.getLeft() + verticalLabelsMargin,
+                                      contentRectangle.getTop() + this.style.getGraphTopMargin(),
+                                      contentRectangle.getWidth() - (verticalLabelsMargin + this.style.getGraphRightMargin()),
+                                      contentRectangle.getHeight() - (this.style.getHorizontalLabelsMargin() + this.style.getGraphTopMargin()));
+
+      this.recreateLabels();
+    }
+
+  public:
+    static GraphStyle defaultStyle;
+    GraphStyle style;
+    std::Function<std::String(f32)> verticalLabelFormatter;
+    std::Function<std::String(u32)> horizontalLabelFormatter;
+    std::Function<std::String(f32, u32)> tooltipFormater;
+    std::Function<std::Optional<agui::Color>(u32)> tooltipCaptionColor;
+    //we calculate the min and max once and use it throughout the code
+    f32 maximumValue = 0;
+    f32 minimumValue = 0;
+    //additional highlight marks provided from outside
+    std::Vector<AdditionalXMarkData> additionalXMarks;
+  private:
+    u32 sampleCount;
+    std::Vector<GraphSeries> seriesData;
+    //hold lables so we can change and move them later
+    std::Vector<AxisLabel> horizontalLabels;
+    std::Vector<AxisLabel> verticalLabels;
+    Rectangle graphRectangle;
+    f64 adjustedVerticalLabelSpacing = 0;
+    f64 adjustedHorizontalLabelSpacing = 0;
+
+    i32 mouseX = 0, mouseY = 0;
+    //the X index the mouse is nearest to
+    i32 highlightedXIndex = -1;
+    //the data series index the mouse is closest to on the above X index
+    i32 highlightedDataSeriesIndex = -1;
+    // highlighted x-mark index and y-position in case one of those is closest
+    i32 highlightedXMarkIndex = -1;
+    f32 highlightedYPosition = -std::Limits<f32>::infinity();
+    // manually, independently highlighted series
+    i32 highlightedDataSeriesManualIndex = -1;
+
+    agui::GenericTargeter<ToolTip> toolTip;
+    bool tooltipUpdateRequested = false;
+  };
+}
+
+namespace agui
+{
+  GraphStyle Graph::defaultStyle;
+
+  //TODO:
+  // [?]labels should move up or down as the scale changes
+  // [x]or the scale should always show the minimum and maximum value, so the distance between the labels is minimalVerticalLabelSpacing or more
+  // [ ]print NO DATA
+  // [x]top margin and dont move top label
+  // [x]dont paint last line
+  // [x]fix lines sometimes dwawing outside the background
+  // [x]tooltips
+  // [ ]long boolean for formatters, used in tooltips
+
+  // try to hijack tooltip creation request. Or create tooltip as soon as possible?
+  // create tooltip at mouse location(it can be created at the point location but there's not much difference). Tooltip should preferably be on the left
+  // update tooltip contents when data is changed
+  // destroy the tooltip on mouse move. Or when new series is selected?
+}

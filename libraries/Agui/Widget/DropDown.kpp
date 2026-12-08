@@ -1,0 +1,481 @@
+namespace agui
+{
+  class DropDown : public Clickable
+  {
+  public:
+    implicit DropDown(const DropDownStyle* parentStyle = &DropDown::defaultStyle)
+      : style(&this, parentStyle)
+      , listBox(this.style.getListBoxStyle())
+    {
+      this.setFocusable(true);
+      this.setupListBox();
+    }
+
+  protected:
+    virtual void setupListBox()
+    {
+      this.listBox.setFocusable(true);
+      this.listBox.setVisible(false);
+      this.listBox.setSelectedIndex(-1);
+      this.listBox.onModalMouseDown(&this, [&this](const MouseEvent& mouseEvent) { if (mouseEvent.getButton() == MouseButton::LEFT) this.hideDropDown(); });
+      this.listBox.onModalMouseUp(&this, [&this](const MouseEvent& mouseEvent) { if (mouseEvent.getButton() != MouseButton::LEFT) this.hideDropDown(); });
+      this.listBox.onKeyDown(&this, [&this](const KeyEvent& keyEvent) { this.processKey(keyEvent); });
+      this.listBox.onKeyRepeat(&this, [&this](const KeyEvent& keyEvent) { this.processKey(keyEvent); });
+      this.listBox.onItemSelect(&this, [&this](i32 index)
+      {
+        if (index == -1)
+          return;
+        this.hideDropDown();
+        i32 currentIndex = this.getSelectedIndex();
+        if (currentIndex == index)
+          return;
+        this.setSelectedIndex(index);
+        this.dispatchItemSelect(this.getSelectedIndex());
+      });
+    } // Prepares the internal ListBox to be used.
+
+    virtual void positionListBox()
+    {
+      this.listBox.style.setConstantWidth(this.getWidth());
+
+      const Point dropdownAbsolutePosition = this.getAbsolutePosition();
+      const Point listBoxOffset = this.getListPositionOffset();
+      const i32 dropdownHeight = this.getHeight();
+      const i32 listBoxHeight = this.listBox.getHeight();
+
+      Point listBoxNewLocation = dropdownAbsolutePosition + listBoxOffset + Point(0, dropdownHeight);
+
+      if (const Widget* top = this.getTopWidget();
+          top && listBoxNewLocation.y + listBoxHeight > top->getAbsoluteRectangle().getBottom())
+        listBoxNewLocation += Point(0, -(dropdownHeight + listBoxHeight));
+
+      this.listBox.setLocation(listBoxNewLocation);
+    } // Positions the internal ListBox when it is shown.
+
+    virtual void showDropDown()
+    {
+      if (!this.dispatchOnBeforeDropdownIsShown())
+        return;
+      Widget* top = this.getTopWidget();
+      if (top)
+      {
+        if (this.listBox.getParent())
+          this.listBox.getParent()->remove(&this.listBox);
+        top->add(&this.listBox);
+      }
+      this.listBox.setVisible(true);
+      this.positionListBox();
+      this.listBox.setSelectedIndex(this.getSelectedIndex());
+      if (this.getSelectedIndex() <= -1)
+        this.listBox.moveToSelection(0, ScrollMode::InView);
+      else
+      {
+        this.listBox.moveToSelection(this.listBox.getItemCount() - 1, ScrollMode::InView);
+        this.listBox.moveToSelection(this.getSelectedIndex(), ScrollMode::InView);
+      }
+      this.listBox.requestModalFocus(ModalFocusPriority::DropDown, true);
+
+      if (const Sound* sound = this.style.getOpenedSound())
+        sound->play(1.0);
+    } // Shows the internal ListBox.
+
+    virtual void hideDropDown()
+    {
+      this.hideDropdownWithoutFocus();
+      this.focus();
+    } // Hides the internal ListBox.
+
+    virtual void drawText(const PaintEvent& paintEvent)
+    {
+      const i32 extraWidth = this.style.getIcon()->getWidth() + this.style.getSelectorAndTitleSpacing();
+      const i32 width = this.getContentWidth() - extraWidth;
+      if (width <= 0)
+        return;
+
+      paintEvent.graphics()->pushClippingRect(&this, Rectangle(0, 0, width, this.getHeight()), true);
+      i32 textHeight = this.style.getFont()->getLineHeight();
+      paintEvent.graphics()->drawText(Point(0, (this.getContentHeight() - textHeight) / 2),
+                                      this.getText(),
+                                      this.getCurrentFontColor(),
+                                      this.style.getFont(),
+                                      agui::RichTextSetting::Enabled);
+      paintEvent.graphics()->popClippingRect();
+    }
+
+    virtual void paintBackgroundShadow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.paintBackgroundLayer(paintEvent, absolutePosition, ElementImageSet::LayerType::Shadow);
+    }
+
+    virtual void paintBackgroundGlow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.paintBackgroundLayer(paintEvent, absolutePosition, ElementImageSet::LayerType::Glow);
+    }
+
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.paintBackgroundLayer(paintEvent, absolutePosition, ElementImageSet::LayerType::Base);
+    }
+
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point&) override
+    {
+      this.drawText(paintEvent);
+      i32 iconWidth = this.style.getIcon()->getWidth() * Gui::scale;
+      i32 iconHeight = this.style.getIcon()->getHeight() * Gui::scale;
+      paintEvent.graphics()->drawScaledImage(this.style.getIcon(),
+                                             Point(this.getContentWidth() - iconWidth, (this.getContentHeight() - iconHeight) / 2),
+                                             Dimension(iconWidth, iconHeight));
+    }
+
+    virtual void handleKeyboard(const KeyEvent& keyEvent)
+    {
+      if (keyEvent.getKey() == KEY_SPACE)
+      {
+        this.showDropDown();
+        return;
+      }
+      if (keyEvent.getExtendedKey() == EXT_KEY_DOWN ||
+          keyEvent.getExtendedKey() == EXT_KEY_RIGHT)
+      {
+        if (this.listBox.getSelectedIndex() != this.getSelectedIndex())
+        {
+          this.setSelectedIndex(this.listBox.getSelectedIndex());
+          return;
+        }
+        this.listBox.setSelectedIndex(this.getSelectedIndex() + 1);
+        this.setSelectedIndex(this.listBox.getSelectedIndex());
+      }
+      else if (keyEvent.getExtendedKey() == EXT_KEY_UP ||
+               keyEvent.getExtendedKey() == EXT_KEY_LEFT)
+      {
+        if (this.listBox.getSelectedIndex() != this.getSelectedIndex())
+        {
+          this.setSelectedIndex(this.listBox.getSelectedIndex());
+          return;
+        }
+        if (this.getSelectedIndex() <= 0)
+          return;
+        this.listBox.setSelectedIndex(this.getSelectedIndex() - 1);
+        this.setSelectedIndex(this.listBox.getSelectedIndex());
+      }
+    }
+
+    void paintBackgroundLayer(const PaintEvent& paintEvent, const agui::Point& absolutePosition, ElementImageSet::LayerType layer)
+    {
+      this.getCurrentImageSet()->getLayer(layer).draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+  public:
+    void hideDropdownWithoutFocus()
+    {
+      this.listBox.setVisible(false);
+      if (this.listBox.getParent())
+        this.listBox.getParent()->remove(&this.listBox);
+      this.listBox.releaseModalFocus();
+    }
+
+    virtual void reapplySubStyles() override { this.listBox.style.setParent(this.style.getListBoxStyle()); }
+    virtual Style* getStyle() override { return &this.style; }
+    virtual void addItem(const std::String& item) { this.addItem(std::String(item)); }
+
+    virtual void addItem(std::String&& item)
+    {
+      this.listBox.addItem(std::move(item));
+      this.updateSelectedIndex();
+    }
+
+    virtual void addItems(std::Vector<std::String>&& items)
+    {
+      this.listBox.addItems(std::move(items));
+      this.updateSelectedIndex();
+    }
+
+    virtual void addItemAt(const std::String& item, i32 index) { this.addItemAt(std::String(item), index); }
+
+    virtual void addItemAt(std::String&& item, i32 index)
+    {
+      this.listBox.addItemAt(std::move(item), index);
+      this.updateSelectedIndex();
+    }
+
+    virtual void setItemAt(const std::String& item, i32 index) { this.setItemAt(std::String(item), index); }
+
+    virtual void setItemAt(std::String&& item, i32 index)
+    {
+      this.listBox.setItemAt(index, item);
+      if (this.selectedIndex == index)
+        this.setText(this.listBox.getItemAt(this.selectedIndex));
+    }
+
+    virtual void clearItems()
+    {
+      this.listBox.clearItems();
+      this.updateSelectedIndex();
+    }
+
+    virtual void setItemToolTip(i32 index, std::String&& text)
+    {
+      if (index >= this.listBox.getItemCount())
+        return;
+      this.listBox.setItemToolTip(index, std::move(text));
+    }
+
+    virtual std::String getItemAt(i32 index) const { return this.listBox.getItemAt(index); }
+    /** @return The index of the first found instance of the parameter string in the internal ListBox, or -1 if not found.  */
+    virtual i32 getIndexOf(const std::String& item) const { return this.listBox.getIndexOf(item); }
+
+    virtual void removeItem(const std::String& item)
+    {
+      this.listBox.removeItem(item);
+      this.updateSelectedIndex();
+    }
+
+    virtual void removeItemAt(i32 index)
+    {
+      this.listBox.removeItemAt(index);
+      this.updateSelectedIndex();
+    } // Removes an item from the internal ListBox at the specified index.
+
+    const std::Vector<ListBoxItem>& getItems() const { return this.listBox.getItems(); }
+    virtual bool isDropDownShowing() const { return this.listBox.isVisible(); } // @return if the internal ListBox is visible.
+
+    virtual bool keyDown(const KeyEvent& keyEvent) override
+    {
+      i32 val = this.getSelectedIndex();
+      this.handleKeyboard(keyEvent);
+      if (val != this.getSelectedIndex())
+        this.dispatchItemSelect(this.getSelectedIndex());
+      return true;
+    }
+
+    virtual bool keyRepeat(const KeyEvent& keyEvent) override
+    {
+      i32 val = this.getSelectedIndex();
+      this.handleKeyboard(keyEvent);
+      if (this.getSelectedIndex() != val)
+        this.dispatchItemSelect(this.getSelectedIndex());
+      return true;
+    }
+
+    virtual void setSelectedIndex(i32 index)
+    {
+      this.listBox.setSelectedIndex(index);
+      this.updateSelectedIndex();
+    } // Sets the selected index. The caption will change to accommodate.
+
+    void editSelectedIndex(i32 index)
+    {
+      i32 val = this.getSelectedIndex();
+      this.setSelectedIndex(index);
+      if (val != this.getSelectedIndex())
+        this.dispatchItemSelect(this.getSelectedIndex());
+    }
+
+    virtual void setSelectedItem(const std::String& item)
+    {
+      this.listBox.setSelectedItem(item);
+      this.updateSelectedIndex();
+    }
+
+    virtual i32 getSelectedIndex() const { return this.selectedIndex; }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      if (mouseEvent.getButton() != MouseButton::LEFT)
+        return false;
+      this.showDropDown();
+      return true;
+    }
+
+    virtual void onSizeChanged(Dimension originalSize) override
+    {
+      Widget::onSizeChanged(originalSize);
+      this.positionListBox();
+    }
+
+    virtual void setLocation(const Point& location) override
+    {
+      Widget::setLocation(location);
+      this.positionListBox();
+    }
+
+    virtual void setLocation(i32 width, i32 height) override { Widget::setLocation(width, height); }
+
+    /** Sets the maximum height of the internal ListBox. If the ListBox overflows its vertical scroll bar will appear. */
+    void setListPositionOffset(const Point& offset)
+    {
+      this.listPosOffset = offset;
+    } // Sets the offset for the position of the ListBox when it is shown.
+
+    const Point& getListPositionOffset() const
+    {
+      return this.listPosOffset;
+    } // @return The offset for the position of the ListBox when it is shown.
+
+    void setListSizePadding(const Dimension& padding)
+    {
+      this.listSizeIncrease = padding;
+    } // Sets the offset for the position of the ListBox when it is shown.
+
+    const Dimension& getListSizePadding() const
+    {
+      return this.listSizeIncrease;
+    } // @return The offset for the position of the ListBox when it is shown.
+
+    virtual bool mouseEnter(const MouseEvent& mouseEvent) override
+    {
+      agui::Widget::mouseEnter(mouseEvent);
+      this.mouseInside = true;
+      return true;
+    }
+
+    virtual bool mouseLeave(const MouseEvent& mouseEvent) override
+    {
+      agui::Widget::mouseLeave(mouseEvent);
+      this.mouseInside = false;
+      return true;
+    }
+
+    virtual bool isMouseInside() const { return this.mouseInside; }
+
+    virtual void resizeToContents() override
+    {
+      // when the listbox isn't visible, I need to resize it manually to know how big it will be, so I can resize the dropdown
+      // button accordingly
+      if (!this.listBox.getParent())
+        this.listBox.resizeToContentsRecursive();
+
+      // since the listbox items can (and have) different font than the selected dropdown label, I need to make sure that
+      // I have enough of space for all the possible selected item text with the dropdown font when using the font of the dropdown.
+      const Font* font = this.style.getFont();
+      i32 biggestPossibleTextWidth = font->getTextWidth(this.getText(), RichTextSetting::Enabled);
+      for (const ListBoxItem& item : this.listBox.getItems())
+        biggestPossibleTextWidth = std::max(biggestPossibleTextWidth, font->getTextWidth(item.button->getText(), RichTextSetting::Enabled));
+
+      const i32 extraWidth = this.style.getIcon()->getWidth() + this.style.getSelectorAndTitleSpacing();
+      const i32 contentWidth = std::max(extraWidth, this.listBox.itemHolder.verticalScrollBar.getWidth()) +
+                               std::max(this.listBox.requiredWidth() - this.listBox.itemHolder.verticalScrollBar.getWidth(), biggestPossibleTextWidth);
+      this.setContentSize(contentWidth, font->getLineHeight());
+    }
+
+    virtual ToolTip* createToolTip() override
+    {
+      if (this.getText().empty())
+        return nullptr;
+
+      const Font* font = this.style.getFont();
+      const i32 textWidth = font->getTextWidth(this.getText(), RichTextSetting::Enabled);
+      const i32 extraWidth = this.style.getIcon()->getWidth() + this.style.getSelectorAndTitleSpacing();
+      if (textWidth > this.getContentWidth() - extraWidth)
+        return new ToolTip(this.getText(), std::String());
+
+      return nullptr;
+    }
+
+    i32 getItemCount() const { return this.listBox.getItemCount(); }
+
+    virtual const ElementImageSet* getBorderImageSet() const override
+    {
+      return this.style.getButtonStyle()->getDefaultGraphicalSet();
+    }
+
+    void reserveSpaceFor(const std::String& text)
+    {
+      const Font* font = this.style.getFont();
+      i32 biggestPossibleTextWidth = font->getTextWidth(text, RichTextSetting::Enabled);
+
+      const i32 extraWidth = this.style.getIcon()->getWidth() + this.style.getSelectorAndTitleSpacing();
+      const i32 width = std::max(extraWidth, this.listBox.itemHolder.verticalScrollBar.getWidth()) +
+                        biggestPossibleTextWidth +
+                        this.getHorizontalPaddings();
+      if (this.style.getMinimalWidth() < width)
+        this.style.setMinimalWidth(width);
+    }
+
+    void updateSelectedIndex()
+    {
+      this.selectedIndex = this.listBox.getSelectedIndex();
+      this.setText(this.listBox.getItemAt(this.selectedIndex));
+    }
+
+    const ElementImageSet* getCurrentImageSet() const
+    {
+      if (!this.isEnabled())
+        return this.style.getButtonStyle()->getDisabledGraphicalSet();
+      if (this.isDropDownShowing())
+        return this.style.getButtonStyle()->getClickedGraphicalSet();
+      if (this.isMouseInside())
+        return this.style.getButtonStyle()->getHoveredGraphicalSet();
+      return this.style.getButtonStyle()->getDefaultGraphicalSet();
+    }
+
+    const Color& getCurrentFontColor() const
+    {
+      if (!this.isEnabled())
+        return this.style.getButtonStyle()->getDisabledFontColor();
+      if (this.isDropDownShowing())
+        return this.style.getButtonStyle()->getClickedFontColor();
+      if (this.isMouseInside())
+        return this.style.getButtonStyle()->getHoveredFontColor();
+      return this.style.getButtonStyle()->getDefaultFontColor();
+    }
+
+    bool dispatchOnBeforeDropdownIsShown()
+    {
+      EventDispatchHelper helper(&this, this.actionListeners, Listener::Type::OnBeforeDropdownIsShown);
+      bool result = true;
+      for (Listener& listener : helper)
+        result &= listener.onBeforeDropdownIsShown();
+      return helper && result;
+    }
+
+    virtual Widget* getGameControllerHoveredChildInternal() override { return &this; }
+
+    void onItemSelect(GenericTargetable* owner, std::Function<void(i32 index)> callback)
+    {
+      this.actionListeners.emplace_back(owner, Listener::Type::OnItemSelect);
+      this.actionListeners.back().onItemSelect = [callback](i32 index, bool leftButton){ (void)(leftButton); callback(index); };
+    }
+
+    void onBeforeDropdownIsShown(GenericTargetable* owner, std::Function<bool()> callback)
+    {
+      this.actionListeners.emplace_back(owner, Listener::Type::OnBeforeDropdownIsShown);
+      this.actionListeners.back().onBeforeDropdownIsShown = std::move(callback);
+    }
+
+    agui::Widget* getListBoxAt(u32 index) { return this.listBox.getButtonAt(index); }
+  private:
+    bool processKey(const KeyEvent& keyEvent)
+    {
+      if (keyEvent.getExtendedKey() == EXT_KEY_DOWN ||
+          keyEvent.getExtendedKey() == EXT_KEY_UP ||
+          keyEvent.getExtendedKey() == EXT_KEY_HOME ||
+          keyEvent.getExtendedKey() == EXT_KEY_END ||
+          keyEvent.getKey() == KEY_ENTER)
+      {
+        this.setSelectedIndex(this.listBox.getSelectedIndex());
+        if (keyEvent.getKey() == KEY_ENTER)
+          this.hideDropDown();
+        return true;
+      }
+      return false;
+    }
+
+  public:
+
+    static DropDownStyle defaultStyle;
+
+    DropDownStyle style;
+  private:
+    Point listPosOffset;
+    Dimension listSizeIncrease;
+    i32 selectedIndex = -1;
+    ListBox listBox;
+    bool mouseInside = false;
+  };
+}
+
+namespace agui
+{
+  DropDownStyle DropDown::defaultStyle;
+}

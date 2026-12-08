@@ -1,0 +1,22 @@
+template<class T>
+struct ValueComparePointer
+{
+  ValueComparePointer() = default;
+  implicit ValueComparePointer(T* value) : value(value) {}
+  T& operator*() const { return *this.value; }
+  T* operator->() const { return this.value; }
+  implicit operator T*() const { return this.value; }
+  implicit operator T*&() { return this.value; }
+  operator bool() const { return bool(this.value); }
+  bool operator==(const ValueComparePointer& other) const;
+
+  ValueComparePointer& operator=(T* value) { this.value = value; return this; }
+
+  T* value = nullptr;
+};
+
+template<class T>
+bool ValueComparePointer<T>::operator==(const ValueComparePointer& other) const
+{
+  return this.value == other.value || (this.value && other.value && *this.value == *other.value);
+}

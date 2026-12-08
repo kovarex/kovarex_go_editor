@@ -1,0 +1,351 @@
+namespace agui
+{
+  class VerticalFlow : public Layout
+  {
+  public:
+    VerticalFlow(const VerticalFlowStyle* parentStyle = &VerticalFlow::defaultStyle)
+      : style(&this, parentStyle ? parentStyle : &VerticalFlow::defaultStyle)
+    {
+      this.shrinkInReactionToSetSize();
+    }
+
+    VerticalFlow(HorizontalAlign align)
+      : VerticalFlow()
+    {
+      this.style.setHorizontalAlign(align);
+    }
+
+    virtual void layoutChildren(SetSizeInfo setSizeInfo) override
+    {
+      if (this.empty())
+      {
+        if (!setSizeInfo.reactionToSetSize)
+          this.setContentSizeInternal(this.style.getNaturalWidth(), this.style.getNaturalHeight());
+        return;
+      }
+
+      i32 y = 0;
+      i32 verticallyStretchableCount = 0;
+      i32 verticallySquashableCount = 0;
+      i32 horizontallyStretchableCount = 0;
+      i32 extraVerticalSpaceTakenByVerticallyStretchable = 0;
+      i32 targetContentWidth = 0;
+      HorizontalAlign horizontalAlign = this.style.getHorizontalAlign();
+      VerticalAlign verticalAlign = this.style.getVerticalAlign();
+      bool childChangedHeightByStretching = false;
+      bool childDecreasedWithMoreThenRequested = false;
+      i32 childDecreasedWidthMoreThenRequestedValue = 0;
+
+      if (!setSizeInfo.reactionToSetSize)
+      {
+        for (const Widget* widget : ConstVisibleChildren(&this))
+          targetContentWidth = std::max(targetContentWidth, widget->getWidth() + widget->getHorizontalMargins());
+        targetContentWidth = std::max(targetContentWidth,
+                                      std::max(this.style.getMinimalWidth(),
+                                               this.style.getNaturalWidth()) - this.getHorizontalPaddings());
+        if (this.style.getMaximalWidth() != 0)
+          targetContentWidth = std::min(targetContentWidth, this.style.getMaximalWidth() - this.getHorizontalPaddings());
+        if (!this.canDecreaseWidth())
+          targetContentWidth = std::max(targetContentWidth, this.getContentWidth());
+      }
+      else
+        targetContentWidth = this.getContentWidth();
+
+      for (Widget* widget : VisibleChildren(&this))
+      {
+        i32 x = 0;
+        i32 widgetHorizontalMargins = widget->getHorizontalMargins();
+        if (widget->isHorizontallyStretchable())
+        {
+          ++horizontallyStretchableCount;
+          if (widget->getWidth() - widgetHorizontalMargins < targetContentWidth)
+          {
+            i32 heightBefore = widget->getHeight();
+            widget->setSize(targetContentWidth - widgetHorizontalMargins, widget->getHeight(), SetSizeInfo(Change::Stretching, Change::Nothing));
+            if (widget->getHeight() != heightBefore)
+              childChangedHeightByStretching = true;
+          }
+        }
+        if (widget->getWidth() - widgetHorizontalMargins > targetContentWidth)
+        {
+          i32 heightBefore = widget->getHeight();
+          i32 targetWidth = targetContentWidth - widgetHorizontalMargins;
+          widget->setSize(targetWidth, widget->getHeight(), SetSizeInfo(Change::Squashing, Change::Nothing));
+          if (widget->getHeight() != heightBefore)
+            childChangedHeightByStretching = true;
+          if (widget->getWidth() < targetWidth)
+          {
+            if (!childDecreasedWithMoreThenRequested)
+            {
+              childDecreasedWithMoreThenRequested = true;
+              childDecreasedWidthMoreThenRequestedValue = widget->getWidth();
+            }
+            else
+              childDecreasedWidthMoreThenRequestedValue = std::min(childDecreasedWidthMoreThenRequestedValue, widget->getWidth());
+          }
+        }
+
+        if (horizontalAlign == HorizontalAlign::Left)
+          x = widget->getLeftMargin();
+        else if (horizontalAlign == HorizontalAlign::Right)
+          x = targetContentWidth - widget->getWidth() - widget->getRightMargin();
+        else // center
+          x = (targetContentWidth - widget->getWidth() - widgetHorizontalMargins) / 2 + widget->getLeftMargin();
+        y += widget->getTopMargin();
+        widget->setLocation(x, y);
+        if (widget->isVerticallyStretchable())
+        {
+          ++verticallyStretchableCount;
+          extraVerticalSpaceTakenByVerticallyStretchable += widget->getSize().height - widget->getSizeBeforeStretching().height;
+        }
+        verticallySquashableCount += widget->isVerticallySquashable();
+        y += widget->getHeight() + this.style.getVerticalSpacing();
+        y += widget->getBottomMargin();
+      }
+
+      y -= this.style.getVerticalSpacing(); // compensate for the last item not having vertical spacing on the bottom
+
+      i32 modifiedTargetContentWidth = childDecreasedWidthMoreThenRequestedValue;
+
+      if (childDecreasedWithMoreThenRequested)
+      {
+        if (this.canShrink(setSizeInfo.reactionToSetSize))
+        {
+          for (Widget* widget : VisibleChildren(&this))
+          {
+            if (this.squashToWidestShrinkingWidget)
+              modifiedTargetContentWidth = std::max(modifiedTargetContentWidth, std::min(widget->getSizeBeforeStretching().width, widget->getWidth()) + widget->getHorizontalMargins());
+            else
+              modifiedTargetContentWidth = std::max(modifiedTargetContentWidth, widget->getWidth() + widget->getHorizontalMargins());
+          }
+          modifiedTargetContentWidth = std::max(modifiedTargetContentWidth,
+                                        std::max(this.style.getMinimalWidth(),
+                                                 this.style.getNaturalWidth()) - this.getHorizontalPaddings());
+          if (this.style.getMaximalWidth() != 0)
+            modifiedTargetContentWidth = std::min(modifiedTargetContentWidth, this.style.getMaximalWidth() - this.getHorizontalPaddings());
+        }
+        else
+          modifiedTargetContentWidth = this.getContentWidth();
+
+        // Some of the children might have been squashed, which might result into them avoiding the empty gap when word-wrapping,
+        // by making themselves even little bit smaller.
+
+        // This mechanism should still work, and is there to avoid the weird vertical empty gap in dynamically sized windows (tooltips)
+        // that have text and are squashed to maximum size.
+
+        // The problem is, when there is more of these elements and all of them are made smaller a bit this way, but the elements are
+        // actually horizontally stretchable, so after all the alterations of removing the empty gap, they should still be aligned to the
+        // biggest one.
+        for (Widget* widget : VisibleChildren(&this))
+          if (widget->getWidth() != modifiedTargetContentWidth && widget->isHorizontallyStretchable())
+            widget->setSize(modifiedTargetContentWidth - widget->getHorizontalMargins(), widget->getHeight());
+      }
+      else
+        modifiedTargetContentWidth = targetContentWidth;
+
+      if (!setSizeInfo.reactionToSetSize)
+        this.setContentSizeInternal(std::max(this.style.getNaturalWidth(), modifiedTargetContentWidth),
+                                    std::max(this.style.getNaturalHeight(), y));
+      else // this is here to solve the case, when flow contains text that gets vertically shorter by stretching, this flow
+           // needs to get shorter as well.
+        if (modifiedTargetContentWidth != targetContentWidth || childChangedHeightByStretching)  // the condition is here to not break the vertical stretching.
+        {
+          i32 widthToSet = 0;
+          if (modifiedTargetContentWidth < targetContentWidth && this.canShrink(setSizeInfo.reactionToSetSize))
+          {
+            for (Widget* widget : VisibleChildren(&this))
+              if (widget->getWidth() > modifiedTargetContentWidth)
+              {
+                SetSizeInfo modifiedSetSizeInfo;
+                modifiedSetSizeInfo.horizontal = Change::Squashing;
+                modifiedSetSizeInfo.vertical = setSizeInfo.vertical;
+                widget->setSize(modifiedTargetContentWidth - widget->getHorizontalMargins(), widget->getHeight(), modifiedSetSizeInfo);
+              }
+            widthToSet = modifiedTargetContentWidth;
+          }
+          else
+           widthToSet = std::max(this.style.getNaturalWidth(), this.getContentWidth());
+
+          i32 desiredHeight = std::max(this.style.getNaturalHeight(),
+                                       (this.isVerticallyStretchable() && setSizeInfo.reactionToSetSize && setSizeInfo.vertical == Change::Stretching) ? this.getContentHeight() : y);
+          this.setContentSizeInternal(widthToSet, desiredHeight);
+        }
+
+      if (y != this.getContentHeight())
+      {
+        bool stretch = y < this.getContentHeight() && verticallyStretchableCount > 0;
+        bool squash = y > this.getContentHeight() &&
+                     (verticallyStretchableCount > 0 && extraVerticalSpaceTakenByVerticallyStretchable > 0 ||
+                      verticallySquashableCount > 0 ||
+                      this.getChildCount() == 1);
+        if (stretch || squash)
+        {
+          i32 theDiff = (this.getContentHeight() - y);
+          bool widgetIncreasedWidthWhileChangingHeight = false;
+          i32 theWidth = 0;
+          if (squash)
+          {
+            SquashCalculator targetSizes(GuiDirection::Vertical);
+            i32 neededSize = this.getContentHeight();
+            for (Widget* widget : VisibleChildren(&this))
+            {
+              if (!targetSizes.items.empty())
+                neededSize -= this.style.getVerticalSpacing();
+              targetSizes.add(*widget);
+            }
+            targetSizes.calculate(neededSize);
+            for (SquashCalculator::Item& item : targetSizes.items)
+            {
+              if (item.widget.getHeight() != item.resultSize)
+              {
+                i32 originalWidgetWidth = item.widget.getWidth() + item.widget.getHorizontalMargins();
+                SetSizeInfo setSizeInfoParameter(setSizeInfo.horizontal, Change::Squashing);
+                if (setSizeInfo.reactionToSetSize && setSizeInfo.horizontal == Change::Squashing)
+                  setSizeInfoParameter.maximalWidth = targetContentWidth;
+                i32 originalHorizontalMargins = item.widget.getHorizontalMargins();
+
+                item.widget.setSizeForce(item.widget.getWidth(), item.resultSize, setSizeInfoParameter);
+                i32 horizontalMargins = item.widget.getHorizontalMargins();
+                if (originalWidgetWidth < item.widget.getWidth() + horizontalMargins)
+                {
+                  if (originalHorizontalMargins < horizontalMargins &&
+                      item.widget.getWidth() + horizontalMargins > targetContentWidth &&
+                      item.widget.getSizeBeforeStretching().width + horizontalMargins <= targetContentWidth)
+                    item.widget.setSizeForce(targetContentWidth - horizontalMargins, item.resultSize, setSizeInfoParameter);
+                  else
+                  {
+                    widgetIncreasedWidthWhileChangingHeight = true;
+                    theWidth = std::max(theWidth, item.widget.getWidth() + horizontalMargins);
+                  }
+                }
+              }
+            }
+          }
+          else // stretch
+          {
+            i32 stretchSize = theDiff / f64(stretch ? verticallyStretchableCount : verticallySquashableCount);
+
+            for (Widget* widget : VisibleChildren(&this))
+            {
+              i32 originalWidgetWidth = widget->getWidth();
+              if (stretchSize != 0 && widget->isVerticallyStretchable())
+              {
+                SetSizeInfo setSizeInfoParameter(setSizeInfo.horizontal, Change::Stretching);
+                if (setSizeInfo.reactionToSetSize && setSizeInfo.horizontal == Change::Squashing)
+                  setSizeInfoParameter.maximalWidth = targetContentWidth;
+                widget->setSizeForce(widget->getWidth(), widget->getHeight() + stretchSize, setSizeInfoParameter);
+              }
+              if (originalWidgetWidth < widget->getWidth())
+              {
+                widgetIncreasedWidthWhileChangingHeight = true;
+                theWidth = std::max(theWidth, widget->getWidth() + widget->getHorizontalMargins());
+              }
+            }
+          }
+
+          y = 0;
+          for (Widget* widget : VisibleChildren(&this))
+          {
+            y += widget->getTopMargin();
+
+            i32 x = 0;
+            if (horizontalAlign == HorizontalAlign::Left)
+              x = widget->getLeftMargin();
+            else if (horizontalAlign == HorizontalAlign::Right)
+              x = targetContentWidth - widget->getWidth() - widget->getRightMargin();
+            else // center
+              x = (targetContentWidth - widget->getWidth()) / 2 + widget->getLeftMargin();
+
+            widget->setLocation(x, y);
+            y += widget->getHeight() + this.style.getVerticalSpacing();
+            y += widget->getBottomMargin();
+          }
+          if (y != 0)
+            y -= this.style.getVerticalSpacing(); // Compensate for the last item not having the vertical spacing on the bottom
+
+          if (y > this.getHeight())
+            this.setContentSizeInternal(this.getWidth(), y); // don't ever let the flow to be squashed more than possible
+          if (widgetIncreasedWidthWhileChangingHeight && theWidth > this.getWidth())
+          {
+            if (this.getChildCount() > 1 && horizontallyStretchableCount > 0)
+              this.setContentSize(theWidth, this.getHeight());
+            else
+              this.setContentSizeInternal(theWidth, this.getHeight());
+          }
+        }
+        else if (verticalAlign != VerticalAlign::Top)
+        {
+          i32 shift = (this.getContentHeight() - y);
+          if (verticalAlign == VerticalAlign::Center)
+            shift /= 2;
+          for (Widget* widget : VisibleChildren(&this))
+            widget->setLocation(widget->getLocation().x, widget->getLocation().y + shift);
+        }
+      }
+    }
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual i32 maximumVerticalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return 0;
+      i32 result = 0;
+      for (const Widget* child : ConstVisibleChildren(&this))
+        result += child->maximumVerticalSquashSize();
+      i32 lastWidgetBottom = 0;
+      if (const Widget* lastVisibleChild = this.visibleBack())
+        lastWidgetBottom = lastVisibleChild->getLocation().y + lastVisibleChild->getHeight() + lastVisibleChild->getBottomMargin();
+      i32 contentHeight = this.getContentHeight();
+      if (lastWidgetBottom < contentHeight)
+        result += contentHeight - lastWidgetBottom;
+      if (!this.empty())
+        result += std::max(0, this.getChildren()[0]->getLocation().y - this.getChildren()[0]->getTopMargin());
+      return std::min(result, this.getHeight() - this.style.getMinimalHeight());
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      if (this.style.isHorizontallySquashable() == StretchRule::Off)
+        return 0;
+      i32 maxWidth = 0;
+      for (const Widget* child : ConstVisibleChildren(&this))
+        maxWidth = std::max(maxWidth, child->getWidth() + child->getHorizontalMargins() - child->maximumHorizontalSquashSize());
+      maxWidth = std::max(maxWidth, this.style.getMinimalWidth() - this.getHorizontalPaddings());
+      return std::max(0, this.getContentWidth() - maxWidth);
+    }
+
+    VerticalFlow& stretchHorizontally() { Widget::stretchHorizontally(); return this; } // to keep the return type
+    VerticalFlow& stretchVertically() { Widget::stretchVertically(); return this; } // to keep the return type
+
+    VerticalFlow& operator<<(const Pusher&)
+    {
+      EmptyWidget* pusher = new EmptyWidget();
+      pusher->style.setVerticallyStretchable();
+      this.add(pusher);
+      pusher->autoDestructWhenRemovedFromParent();
+      return this;
+    }
+
+    VerticalFlow& operator<<(Widget& other) { this.add(&other); return this; }
+    VerticalFlow& operator<<(Widget* other) { this.add(other); return this; }
+    template<class T> requires std::isBaseOf<Widget, T>
+    VerticalFlow& operator<<(std::UniquePtr<T>& other) { this.add(other.get()); return this; }
+    virtual VerticalFlow& dontShrinkInReactionToSetSize() override { Widget::dontShrinkInReactionToSetSize(); return this; }
+
+    VerticalFlow& centerVertically()
+    {
+      this.style.setVerticalAlign(VerticalAlign::Center);
+      return this;
+    }
+
+    static VerticalFlowStyle defaultStyle;
+    VerticalFlowStyle style;
+    bool squashToWidestShrinkingWidget = true;
+  };
+}
+
+namespace agui
+{
+  VerticalFlowStyle VerticalFlow::defaultStyle;
+}

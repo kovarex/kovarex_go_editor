@@ -1,0 +1,137 @@
+namespace agui
+{
+  class ScrollPaneStyle : public Style
+  {
+  public:
+    ScrollPaneStyle(const ScrollPaneStyle* parent = nullptr)
+      : ScrollPaneStyle(nullptr, parent)
+    {}
+
+    ScrollPaneStyle(ScrollPane* relatedWidget, const ScrollPaneStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ScrollPaneStyle* getParent() const { return static_cast<const ScrollPaneStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.extraTopPaddingWhenActivated && (this.parent != nullptr || this.extraTopPaddingWhenActivated != 0))
+        this.addStyleComment(result, "extra_top_padding_when_activated", toStringAsStd(*this.extraTopPaddingWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraTopPaddingWhenActivated));
+      if (this.extraBottomPaddingWhenActivated && (this.parent != nullptr || this.extraBottomPaddingWhenActivated != 0))
+        this.addStyleComment(result, "extra_bottom_padding_when_activated", toStringAsStd(*this.extraBottomPaddingWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraBottomPaddingWhenActivated));
+      if (this.extraLeftPaddingWhenActivated && (this.parent != nullptr || this.extraLeftPaddingWhenActivated != 0))
+        this.addStyleComment(result, "extra_left_padding_when_activated", toStringAsStd(*this.extraLeftPaddingWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraLeftPaddingWhenActivated));
+      if (this.extraRightPaddingWhenActivated && (this.parent != nullptr || this.extraRightPaddingWhenActivated != 0))
+        this.addStyleComment(result, "extra_right_padding_when_activated", toStringAsStd(*this.extraRightPaddingWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraRightPaddingWhenActivated));
+      if (this.extraTopMarginWhenActivated && (this.parent != nullptr || this.extraTopMarginWhenActivated != 0))
+        this.addStyleComment(result, "extra_top_margin_when_activated", toStringAsStd(*this.extraTopMarginWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraTopMarginWhenActivated));
+      if (this.extraBottomMarginWhenActivated && (this.parent != nullptr || this.extraBottomMarginWhenActivated != 0))
+        this.addStyleComment(result, "extra_bottom_margin_when_activated", toStringAsStd(*this.extraBottomMarginWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraBottomMarginWhenActivated));
+      if (this.extraLeftMarginWhenActivated && (this.parent != nullptr || this.extraLeftMarginWhenActivated != 0))
+        this.addStyleComment(result, "extra_left_margin_when_activated", toStringAsStd(*this.extraLeftMarginWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraLeftMarginWhenActivated));
+      if (this.extraRightMarginWhenActivated && (this.parent != nullptr || this.extraRightMarginWhenActivated != 0))
+        this.addStyleComment(result, "extra_right_margin_when_activated", toStringAsStd(*this.extraRightMarginWhenActivated), this.propertyStatus(comparedWith, &ScrollPaneStyle::extraRightMarginWhenActivated));
+      if (this.dontForceClippingRectForContents.has_value() && (this.parent != nullptr || this.dontForceClippingRectForContents != false))
+        this.addStyleComment(result, "dont_force_clipping_rect_for_contents", toStringAsStd(*this.dontForceClippingRectForContents), this.propertyStatus(comparedWith, &ScrollPaneStyle::dontForceClippingRectForContents));
+      if (this.alwaysDrawBorders.has_value() && (this.parent != nullptr || this.alwaysDrawBorders != false))
+        this.addStyleComment(result, "always_draw_borders", toStringAsStd(*this.alwaysDrawBorders), this.propertyStatus(comparedWith, &ScrollPaneStyle::alwaysDrawBorders));
+      if (this.scrollbarsGoOutside.has_value() && (this.parent != nullptr || this.scrollbarsGoOutside != false))
+        this.addStyleComment(result, "scrollbars_go_outside", toStringAsStd(*this.scrollbarsGoOutside), this.propertyStatus(comparedWith, &ScrollPaneStyle::scrollbarsGoOutside));
+
+      if (this.graphicalSet && this.parent)
+        this.addStyleComment(result, "graphical_set", "redefined", this.propertyStatus(comparedWith, &ScrollPaneStyle::graphicalSet));
+      if (this.backgroundGraphicalSet && this.parent)
+        this.addStyleComment(result, "background_graphical_set", "redefined", this.propertyStatus(comparedWith, &ScrollPaneStyle::backgroundGraphicalSet));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.verticalFlowStyle.reset();
+      this.horizontalScrollBarStyle.reset();
+      this.verticalScrollBarStyle.reset();
+      this.graphicalSet.reset();
+      this.backgroundGraphicalSet.reset();
+
+      this.extraTopPaddingWhenActivated.reset();
+      this.extraBottomPaddingWhenActivated.reset();
+      this.extraLeftPaddingWhenActivated.reset();
+      this.extraRightPaddingWhenActivated.reset();
+
+      this.extraTopMarginWhenActivated.reset();
+      this.extraBottomMarginWhenActivated.reset();
+      this.extraLeftMarginWhenActivated.reset();
+      this.extraRightMarginWhenActivated.reset();
+      this.dontForceClippingRectForContents.reset();
+      this.alwaysDrawBorders.reset();
+      this.scrollbarsGoOutside.reset();
+    }
+
+    const VerticalFlowStyle* getVerticalFlowStyle() const { return this.getProperty(&ScrollPaneStyle::verticalFlowStyle); }
+    VerticalFlowStyle* initVerticalFlowStyle() { return this.initProperty(&ScrollPaneStyle::verticalFlowStyle); }
+    const ScrollBarStyle* getHorizontalScrollBarStyle() const { return this.getProperty(&ScrollPaneStyle::horizontalScrollBarStyle); }
+    ScrollBarStyle* initHorizontalScrollBarStyle() { return this.initProperty(&ScrollPaneStyle::horizontalScrollBarStyle); }
+    const ScrollBarStyle* getVerticalScrollBarStyle() const { return this.getProperty(&ScrollPaneStyle::verticalScrollBarStyle); }
+    ScrollBarStyle* initVerticalScrollBarStyle() { return this.initProperty(&ScrollPaneStyle::verticalScrollBarStyle); }
+    const ElementImageSet* getGraphicalSet() const { return this.getProperty(&ScrollPaneStyle::graphicalSet); }
+    void initGraphicalSet(const ElementImageSet* graphicalSet) { this.graphicalSet.reset(new ElementImageSet(*graphicalSet)); }
+    const ElementImageSet* getBackgroundGraphcialSet() const { return this.getProperty(&ScrollPaneStyle::backgroundGraphicalSet); }
+    void initBackgroundGraphicalSet(const ElementImageSet* backgroundGraphicalSet) { this.backgroundGraphicalSet.reset(new ElementImageSet(*backgroundGraphicalSet)); }
+    i32 getExtraTopPaddingWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraTopPaddingWhenActivated); }
+    void setExtraTopPaddingWhenActivated(i32 value) { this.extraTopPaddingWhenActivated = value; }
+    i32 getExtraBottomPaddingWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraBottomPaddingWhenActivated); }
+    void setExtraBottomPaddingWhenActivated(i32 value) { this.extraBottomPaddingWhenActivated = value; }
+    i32 getExtraLeftPaddingWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraLeftPaddingWhenActivated); }
+    void setExtraLeftPaddingWhenActivated(i32 value) { this.extraLeftPaddingWhenActivated = value; }
+    i32 getExtraRightPaddingWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraRightPaddingWhenActivated); }
+    void setExtraRightPaddingWhenActivated(i32 value) { this.extraRightPaddingWhenActivated = value; }
+
+    void setExtraPaddingWhenActivated(i32 value)
+    {
+      this.extraTopPaddingWhenActivated = value;
+      this.extraRightPaddingWhenActivated = value;
+      this.extraBottomPaddingWhenActivated = value;
+      this.extraLeftPaddingWhenActivated = value;
+    }
+
+    i32 getExtraTopMarginWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraTopMarginWhenActivated); }
+    void setExtraTopMarginWhenActivated(i32 value) { this.extraTopMarginWhenActivated = value; }
+    i32 getExtraBottomMarginWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraBottomMarginWhenActivated); }
+    void setExtraBottomMarginWhenActivated(i32 value) { this.extraBottomMarginWhenActivated = value; }
+    i32 getExtraLeftMarginWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraLeftMarginWhenActivated); }
+    void setExtraLeftMarginWhenActivated(i32 value) { this.extraLeftMarginWhenActivated = value; }
+    i32 getExtraRightMarginWhenActivated() const { return this.getProperty(&ScrollPaneStyle::extraRightMarginWhenActivated); }
+    void setExtraRightMarginWhenActivated(i32 value) { this.extraRightMarginWhenActivated = value; }
+    bool shouldNotForceClippingRectForContents() const { return this.getProperty(&ScrollPaneStyle::dontForceClippingRectForContents); }
+    //this allows the contentFlow to draw outside of our ScrollPane, when the ScrollPane is NOT active. Used in the Character Gui.
+    void setDontForceClippingRectForContents(bool dontForceClippingRectForContents) { this.dontForceClippingRectForContents = dontForceClippingRectForContents; }
+    bool getAlwaysDrawBorders() const { return this.getProperty(&ScrollPaneStyle::alwaysDrawBorders); }
+    void setAlwaysDrawBorders(bool alwaysDrawBorders) { this.alwaysDrawBorders = alwaysDrawBorders; }
+    bool getScrollbarsGoOutside() const { return this.getProperty(&ScrollPaneStyle::scrollbarsGoOutside); }
+    void setScrollbarsGoOutside(bool scrollbarsGoOutside) { this.scrollbarsGoOutside = scrollbarsGoOutside; }
+
+  private:
+    std::UniquePtr<VerticalFlowStyle> verticalFlowStyle;
+    std::UniquePtr<ScrollBarStyle> horizontalScrollBarStyle;
+    std::UniquePtr<ScrollBarStyle> verticalScrollBarStyle;
+    std::UniquePtr<ElementImageSet> graphicalSet; // only used when active
+    std::UniquePtr<ElementImageSet> backgroundGraphicalSet;
+
+    std::Optional<i32> extraTopPaddingWhenActivated;
+    std::Optional<i32> extraBottomPaddingWhenActivated;
+    std::Optional<i32> extraLeftPaddingWhenActivated;
+    std::Optional<i32> extraRightPaddingWhenActivated;
+
+    std::Optional<i32> extraTopMarginWhenActivated;
+    std::Optional<i32> extraBottomMarginWhenActivated;
+    std::Optional<i32> extraLeftMarginWhenActivated;
+    std::Optional<i32> extraRightMarginWhenActivated;
+    std::Optional<bool> dontForceClippingRectForContents;
+    std::Optional<bool> alwaysDrawBorders;
+    std::Optional<bool> scrollbarsGoOutside;
+  };
+}

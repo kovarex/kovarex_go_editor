@@ -1,0 +1,133 @@
+namespace agui
+{
+  class Switch : public Clickable
+  {
+  public:
+    implicit Switch(SwitchStyle* parentStyle = &Switch::defaultStyle)
+      : style(&this, parentStyle)
+    {}
+    virtual ~Switch() = default;
+
+    virtual void paintComponent(const agui::PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      (void)paintEvent;
+      // Background
+      const Image* background = nullptr;
+      if (this.isEnabled())
+        switch (this.getClickStateForRendering())
+        {
+          case ClickState::DEFAULT: background = this.style.getBackgroundDefault();
+          case ClickState::HOVERED, ClickState::CLICKED: background = this.style.getBackgroundHover();
+        }
+      else
+        background = this.style.getBackgroundDisabled();
+      paintEvent.graphics()->drawScaledImage(background,
+                                             Point(0, 0),
+                                             Dimension(this.getContentWidth(), this.getContentHeight()));
+      // The button
+      i32 position = 0; // horizontal offset from the left
+      switch (this.state)
+      {
+        case SwitchState::Left: position = this.style.getLeftButtonPosition();
+        case SwitchState::Right: position = this.style.getRightButtonPosition();
+        case SwitchState::None: position = this.style.getMiddleButtonPosition();
+      }
+      i32 buttonHeight = this.style.getButtonStyle()->getMinimalHeight();
+      const Rectangle positionRectangle = { position,
+                                            (this.getContentHeight() - buttonHeight) / 2 + 1, // center the button vertically
+                                            this.style.getButtonStyle()->getMinimalWidth(),
+                                            buttonHeight };
+
+      if (this.isEnabled())
+        switch (this.getClickStateForRendering())
+        {
+          case ClickState::HOVERED: this.style.getButtonStyle()->getHoveredGraphicalSet()->base.draw(paintEvent, positionRectangle, absolutePosition);
+          case ClickState::CLICKED: this.style.getButtonStyle()->getClickedGraphicalSet()->base.draw(paintEvent, positionRectangle, absolutePosition);
+          case ClickState::DEFAULT: this.style.getButtonStyle()->getDefaultGraphicalSet()->base.draw(paintEvent, positionRectangle, absolutePosition);
+        }
+      else
+        this.style.getButtonStyle()->getDisabledGraphicalSet()->base.draw(paintEvent, positionRectangle, absolutePosition);
+    }
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual void resizeToContents() override
+    {
+      this.setContentSize(this.style.getMinimalWidth(), this.style.getMinimalHeight());
+    }
+
+    SwitchState getState() const { return this.state; }
+
+    void setState(SwitchState state)
+    {
+      assert(this.allowNoneState || state != SwitchState::None);
+      this.state = state;
+    }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      super::mouseDown(mouseEvent);
+
+      SwitchState newState;
+
+      if (this.allowNoneState)
+      {
+        if (this.getGui()->input->getInputMethod() == Input::PlayerInputMethod::GameController)
+        {
+          if (this.state == SwitchState::Left)
+            newState = SwitchState::None;
+          else if (this.state == SwitchState::None)
+            newState = SwitchState::Right;
+          else
+            newState = SwitchState::Left;
+        }
+        else
+        {
+          Point p = mouseEvent.getPosition();
+          if (p.x >= 2 * this.getContentWidth() / 3)
+            newState = SwitchState::Right;
+          else if (p.x >= this.getContentWidth() / 3)
+            newState = SwitchState::None;
+          else
+            newState = SwitchState::Left;
+        }
+      }
+      else
+        newState = this.state == SwitchState::Left ? SwitchState::Right : SwitchState::Left;
+
+      bool changed = newState != this.state;
+      this.state = newState;
+      if (changed)
+      {
+        this.dispatchSwitchToggle();
+        if (const Sound* sound = this.style.getButtonStyle()->getLeftClickSound())
+          sound->play(1);
+      }
+      return true;
+    }
+
+    void onSwitchToggle(GenericTargetable* owner, std::Function<void()> callback)
+    {
+      this.actionListeners.emplace_back(owner, Listener::Type::OnSwitchToggle);
+      this.actionListeners.back().onSwitchToggle = std::move(callback);
+    }
+
+    void dispatchSwitchToggle()
+    {
+      for (Listener& listener : EventDispatchHelper(&this, this.actionListeners, Listener::Type::OnSwitchToggle))
+        listener.onSwitchToggle();
+    }
+
+    static SwitchStyle defaultStyle;
+    SwitchStyle style;
+
+    bool allowNoneState = false;
+  private:
+    SwitchState state = SwitchState::Left;
+  };
+}
+
+namespace agui
+{
+  SwitchStyle Switch::defaultStyle;
+}

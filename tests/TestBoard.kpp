@@ -1,0 +1,90 @@
+suite Board
+{
+  test ClickPlaysMovesInTurn
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15);
+
+    require(scenario.stone(3, 3) == Stone::Black);
+    require(scenario.stone(15, 15) == Stone::White);
+    require(scenario.stone(15, 3) == Stone::None);
+    require(scenario.game().moveNumber() == 2);
+    require(scenario.game().modified());
+  }
+
+  test Capture
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(1, 0);  // black
+    scenario.clickPoint(0, 0);  // white, in the corner
+    scenario.clickPoint(0, 1);  // black takes it
+
+    require(scenario.stone(0, 0) == Stone::None);
+    require(scenario.stone(1, 0) == Stone::Black);
+    require(scenario.stone(0, 1) == Stone::Black);
+  }
+
+  test UndoAndRedo
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15);
+
+    scenario.clickSelectText("Undo");
+    require(scenario.stone(15, 15) == Stone::None);
+    require(scenario.stone(3, 3) == Stone::Black);
+
+    scenario.press(KEY_Z, GuiControl::Ctrl);
+    require(scenario.stone(3, 3) == Stone::None);
+    require(!scenario.game().modified());
+
+    scenario.clickSelectText("Redo");
+    require(scenario.stone(3, 3) == Stone::Black);
+  }
+
+  test StepThroughTheGame
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15);
+    scenario.clickPoint(15, 3);
+    require(scenario.game().moveNumber() == 3);
+
+    scenario.press(KEY_LEFT);
+    require(scenario.game().moveNumber() == 2);
+    require(scenario.stone(15, 3) == Stone::None);
+
+    scenario.clickSelectText("|<");
+    require(scenario.game().moveNumber() == 0);
+    require(scenario.stone(3, 3) == Stone::None);
+
+    scenario.clickSelectText(">");
+    require(scenario.game().moveNumber() == 1);
+
+    scenario.clickSelectText(">|");
+    require(scenario.game().moveNumber() == 3);
+    require(scenario.stone(15, 3) == Stone::Black);
+  }
+
+  test Pass
+  {
+    TestScenarioGui scenario;
+    scenario.clickSelectText("Pass");
+    scenario.clickPoint(3, 3);
+    require(scenario.game().moveNumber() == 2);
+    require(scenario.stone(3, 3) == Stone::White);
+  }
+
+  test BoardTakesNoClicksUnderAPage
+  {
+    TestScenarioGui scenario;
+    scenario.clickSelectText("Game info");
+    scenario.moveTo(scenario.point(9, 9));
+    // The page's dark sheet is over it.
+    require(agui::Gui::instance->getWidgetUnderMouse() != scenario.point(9, 9));
+    scenario.pressEscape();
+    scenario.clickPoint(9, 9);
+    require(scenario.stone(9, 9) == Stone::Black);
+  }
+}

@@ -1,0 +1,78 @@
+namespace agui
+{
+  class StyleWithClickableGraphicalSet : public Style
+  {
+  public:
+    StyleWithClickableGraphicalSet(Widget* relatedWidget, const Style* parent)
+      : Style(relatedWidget, parent, false)
+    {}
+    const StyleWithClickableGraphicalSet* getParent() const { return static_cast<const StyleWithClickableGraphicalSet*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.leftClickSound)
+        this.addStyleComment(result, "left_click_sound", this.leftClickSound->getName(), this.propertyStatus(comparedWith, &StyleWithClickableGraphicalSet::leftClickSound));
+      if (this.defaultGraphicalSet && this.parent)
+        this.addStyleComment(result, "graphical_set", "redefined", this.propertyStatus(comparedWith, &StyleWithClickableGraphicalSet::defaultGraphicalSet));
+      if (this.hoveredGraphicalSet && this.parent)
+        this.addStyleComment(result, "hovered_graphical_set", "redefined", this.propertyStatus(comparedWith, &StyleWithClickableGraphicalSet::hoveredGraphicalSet));
+      if (this.clickedGraphicalSet && this.parent)
+        this.addStyleComment(result, "clicked_graphical_set", "redefined", this.propertyStatus(comparedWith, &StyleWithClickableGraphicalSet::clickedGraphicalSet));
+      if (this.disabledGraphicalSet && this.parent)
+        this.addStyleComment(result, "disabled_graphical_set", "redefined", this.propertyStatus(comparedWith, &StyleWithClickableGraphicalSet::disabledGraphicalSet));
+    }
+
+    const Sound* getLeftClickSound() const { return this.getPropertyOptional(&StyleWithClickableGraphicalSet::leftClickSound); }
+    void setLeftClickSound(const Sound* leftClickSound) { this.leftClickSound = leftClickSound; }
+    void setLeftClickSound(nullptr_t) { this.leftClickSound = &EmptySound::instance; }
+    const ElementImageSet* getDefaultGraphicalSet() const { return this.getProperty(&StyleWithClickableGraphicalSet::defaultGraphicalSet); }
+    void setDefaultGraphicalSet(const ElementImageSet* defaultGraphicalSet) { this.defaultGraphicalSet.reset(new ElementImageSet(*defaultGraphicalSet)); }
+    const ElementImageSet* getHoveredGraphicalSet() const { return this.getProperty(&StyleWithClickableGraphicalSet::hoveredGraphicalSet); }
+    void setHoveredGraphicalSet(const ElementImageSet* hoveredGraphicalSet) { this.hoveredGraphicalSet.reset(new ElementImageSet(*hoveredGraphicalSet)); }
+    const ElementImageSet* getClickedGraphicalSet() const { return this.getProperty(&StyleWithClickableGraphicalSet::clickedGraphicalSet); }
+    void setClickedGraphicalSet(const ElementImageSet* clickedGraphicalSet) { this.clickedGraphicalSet.reset(new ElementImageSet(*clickedGraphicalSet)); }
+    const ElementImageSet* getDisabledGraphicalSet() const { return this.getProperty(&StyleWithClickableGraphicalSet::disabledGraphicalSet); }
+    void setDisabledGraphicalSet(const ElementImageSet* disabledGraphicalSet) { this.disabledGraphicalSet.reset(new ElementImageSet(*disabledGraphicalSet)); }
+    const ElementImageSet* getSelectedGraphicalSet() const { return this.getProperty(&StyleWithClickableGraphicalSet::selectedGraphicalSet); }
+    void setSelectedGraphicalSet(const ElementImageSet* selectedGraphicalSet) { this.selectedGraphicalSet.reset(new ElementImageSet(*selectedGraphicalSet)); }
+
+    const ElementImageSet* getSelectedHoveredGraphicalSet() const
+    {
+      if (const ElementImageSet* result = this.getPropertyOptional(&StyleWithClickableGraphicalSet::selectedHoveredGraphicalSet))
+        return result;
+      return this.getSelectedGraphicalSet();
+    }
+
+    void setSelectedHoveredGraphicalSet(const ElementImageSet* selectedHoveredGraphicalSet) { this.selectedHoveredGraphicalSet.reset(new ElementImageSet(*selectedHoveredGraphicalSet)); }
+
+    const ElementImageSet* getGameControllerSelectedHoveredGraphicalSet() const
+    {
+      if (const ElementImageSet* result = this.getPropertyOptional(&StyleWithClickableGraphicalSet::gameControllerSelectedHoveredGraphicalSet))
+        return result;
+      return this.getSelectedGraphicalSet();
+    }
+
+    void setGameControllerSelectedHoveredGraphicalSet(const ElementImageSet* gameControllerSelectedHoveredGraphicalSet) { this.gameControllerSelectedHoveredGraphicalSet.reset(new ElementImageSet(*gameControllerSelectedHoveredGraphicalSet)); }
+
+    const ElementImageSet* getSelectedClickedGraphicalSet() const
+    {
+      if (const ElementImageSet* result = this.getPropertyOptional(&StyleWithClickableGraphicalSet::selectedClickedGraphicalSet))
+        return result;
+      return this.getSelectedGraphicalSet();
+    }
+
+    void setSelectedClickedGraphicalSet(const ElementImageSet* selectedClickedGraphicalSet) { this.selectedClickedGraphicalSet.reset(new ElementImageSet(*selectedClickedGraphicalSet)); }
+
+  protected:
+    const Sound* leftClickSound = nullptr;
+    std::UniquePtr<ElementImageSet> defaultGraphicalSet;
+    std::UniquePtr<ElementImageSet> hoveredGraphicalSet;
+    std::UniquePtr<ElementImageSet> clickedGraphicalSet;
+    std::UniquePtr<ElementImageSet> disabledGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedHoveredGraphicalSet;
+    std::UniquePtr<ElementImageSet> gameControllerSelectedHoveredGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedClickedGraphicalSet;
+  };
+}

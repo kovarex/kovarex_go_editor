@@ -1,0 +1,76 @@
+namespace agui
+{
+  class ActivityBar : public agui::EmptyWidget
+  {
+  public:
+    static ActivityBarStyle defaultStyle;
+
+    implicit ActivityBar(const ActivityBarStyle* parentStyle = & ActivityBar::defaultStyle)
+      : style(&this, parentStyle)
+    {}
+    virtual ~ActivityBar() = default;
+
+    virtual void paintComponent(const agui::PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      Rectangle clippedRectangle = Rectangle(this.getContentWidth() * this.leftPositionRatio,
+                                             0,
+                                             this.getContentWidth() * (this.rightPositionRatio - this.leftPositionRatio),
+                                             this.style.getBarWidth());
+
+      paintEvent.graphics()->pushClippingRect(&this, clippedRectangle, true);
+      this.style.getBar()->base.draw(paintEvent, this.getBarRectangle(), absolutePosition, 1, this.style.getColor());
+      paintEvent.graphics()->popClippingRect();
+    }
+
+    virtual void paintBackground(const agui::PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.style.getBackground()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintBackgroundShadow(const agui::PaintEvent &paintEvent, const agui::Point &absolutePosition) override
+    {
+      // note - while painCompoment is called with offset already including paddings, this is not.
+      Rectangle barRectangle = this.getBarRectangle();
+      barRectangle.x += this.getLeftPadding();
+      barRectangle.y += this.getTopPadding();
+      this.style.getBackground()->shadow.draw(paintEvent, barRectangle, absolutePosition);
+    }
+
+    virtual void logic(f64 timeElapsed) override
+    {
+      if (timeElapsed - this.lastUpdate > 1.0 / 60.0)
+      {
+        this.lastUpdate = timeElapsed;
+        this.rightPositionRatio += this.style.getSpeed();
+        if (this.rightPositionRatio > 1.0)
+          this.rightPositionRatio = 1.0;
+        if (this.rightPositionRatio > this.style.getBarSizeRatio())
+          this.leftPositionRatio += this.style.getSpeed();
+        if (this.leftPositionRatio >= 1.0)
+        {
+          this.leftPositionRatio = 0;
+          this.rightPositionRatio = 0;
+        }
+      }
+    }
+
+    virtual void resizeToContents() override
+    {
+      this.setContentSize(this.isHorizontallyStretchable() ? this.style.getMinimalWidth() : this.style.getNaturalWidth(),
+                          this.style.getBarWidth());
+    }
+
+    virtual Style *getStyle() override { return &this.style; }
+    Rectangle getBarRectangle() const { return Rectangle(0, 0, this.getContentWidth(), this.style.getBarWidth()); }
+
+    f32 leftPositionRatio = 0;
+    f32 rightPositionRatio = 0;
+    ActivityBarStyle style;
+    f64 lastUpdate = 0;
+  };
+}
+
+namespace agui
+{
+  ActivityBarStyle ActivityBar::defaultStyle;
+}

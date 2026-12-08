@@ -1,0 +1,342 @@
+// The user's settings, and the config.ini they're kept in between runs.
+// Plain data: the settings page edits it in place, and App applies and saves
+// whatever changed.
+
+// Someone met in a room on a relay, remembered so as to meet again: the two
+// editors keep a room key of their own there (see net::Type::Pair), and
+// whichever of them comes to it first opens it.
+struct Contact {
+  std::String identity;  // theirs: how they are known when met again
+  std::String name;      // as they last called themselves
+  std::String relay;     // the relay's address
+  std::String key;       // the pair's room on it
+};
+
+// What the Online page was last set to: the name to go by in a shared game;
+// the relay, and the invite code last joined with there; and, for going
+// without the relay, the port to host on and the address of an editor that
+// hosts. And the people met on the relay before.
+struct OnlineSetup {
+  std::String name;
+  std::String relay = net::DEFAULT_RELAY;
+  std::String room;  // an invite code
+  i32         port = net::DEFAULT_PORT;
+  std::String address;
+  // This editor's identity: made up the first time, then kept.
+  std::String          identity;
+  std::Vector<Contact> contacts;
+};
+
+struct Settings {
+  struct Graphics {
+    bool windowedFullscreen = false;  // a borderless window over the whole monitor
+    bool vsync              = true;
+    i32  fpsLimit           = 0;  // 0 for none; vsync still holds it to the refresh rate
+
+    // How big the whole GUI is drawn -- board, panel and all. Automatic, as
+    // Factorio does it, follows the window's size (AutomaticInterfaceScale),
+    // so maximizing the window makes everything bigger. Otherwise it is
+    // interfaceScale, in percent, from MIN_SCALE to MAX_SCALE in SCALE_STEP
+    // steps. Ctrl and the numpad's + and - step it from anywhere (from the
+    // automatic value, which they leave), and Ctrl and numpad 0 go back to
+    // automatic.
+    bool automaticScale = true;
+    i32  interfaceScale = 100;
+
+    // The GUI atlas is drawn at half its pixel size, so it stays sharp up to
+    // 200%. Below 75% the text stops being readable.
+    static constexpr i32 MIN_SCALE  = 75;
+    static constexpr i32 MAX_SCALE  = 200;
+    static constexpr i32 SCALE_STEP = 25;
+
+    // How long the mouse rests on something before its tooltip shows, in
+    // milliseconds, or TOOLTIPS_NEVER. Holding Shift shows them at once
+    // whatever this says.
+    i32 tooltipDelay = 200;
+
+    static constexpr i32 MAX_TOOLTIP_DELAY  = 200;
+    static constexpr i32 TOOLTIP_DELAY_STEP = 10;
+    static constexpr i32 TOOLTIPS_NEVER     = -1;
+
+    bool operator==(const Graphics&) const = default;
+  };
+
+  // How the board is shown.
+  struct Board {
+    bool coordinates = true;
+    bool moveNumbers = false;
+    bool nextMoves   = true;  // faint stones where the variations from here go
+    bool treeNumbers = true;  // move numbers on the game tree's stones
+    // The Navigate, Moves and Variation buttons. Without them -- their keys
+    // do the same -- the game tree gets more room.
+    bool navigationButtons = true;
+    // The row for naming a node and saying how good its position and its
+    // move are. Shown anyway for a game that has any of that.
+    bool evaluationButtons = false;
+
+    bool operator==(const Board&) const = default;
+  };
+
+  // Not chosen on the settings page but remembered: how the window was left.
+  struct Window {
+    // To start with, a full HD screen less the window's frame: what the
+    // automatic interface scale is measured against (see
+    // AutomaticInterfaceScale), so it starts at 125%.
+    i32  width     = 1920 - 64;
+    i32  height    = 1080 - 64;
+    bool maximized = false;
+  };
+
+  Graphics graphics;
+  Board    board;
+  Window   window;
+
+  // The keys for each control; see ui::AllControls.
+  ui::Bindings controls;
+
+  // What the New game page is set up for: the last game started.
+  GameSetup newGame;
+
+  OnlineSetup online;
+
+  // Where the file browser was last, as UTF-8.
+  std::String folder;
+
+  // A missing file or key keeps the default; out-of-range values are clamped.
+  static Settings load()
+  {
+    Settings s;
+    IniFile ini;
+    if (!ini.load(This::path())) return s;
+
+    s.graphics.windowedFullscreen = ini.getBool("graphics", "windowed-fullscreen", s.graphics.windowedFullscreen);
+    s.graphics.vsync              = ini.getBool("graphics", "vsync", s.graphics.vsync);
+    s.graphics.fpsLimit           = std::max(0, ini.getInt("graphics", "fps-limit", s.graphics.fpsLimit));
+    s.graphics.automaticScale     = ini.getBool("graphics", "automatic-interface-scale", s.graphics.automaticScale);
+    s.graphics.interfaceScale     = ClampedInterfaceScale(ini.getInt("graphics", "interface-scale", s.graphics.interfaceScale));
+    s.graphics.tooltipDelay       = ini.getInt("graphics", "tooltip-delay", s.graphics.tooltipDelay);
+    if (s.graphics.tooltipDelay != Settings::Graphics::TOOLTIPS_NEVER) {
+      s.graphics.tooltipDelay = std::clamp(s.graphics.tooltipDelay, 0, Settings::Graphics::MAX_TOOLTIP_DELAY);
+    }
+
+    s.window.width     = std::max(MIN_WINDOW_W, ini.getInt("window", "width", s.window.width));
+    s.window.height    = std::max(MIN_WINDOW_H, ini.getInt("window", "height", s.window.height));
+    s.window.maximized = ini.getBool("window", "maximized", s.window.maximized);
+
+    s.board.coordinates = ini.getBool("board", "coordinates", s.board.coordinates);
+    s.board.moveNumbers = ini.getBool("board", "move-numbers", s.board.moveNumbers);
+    s.board.nextMoves   = ini.getBool("board", "next-moves", s.board.nextMoves);
+    s.board.treeNumbers = ini.getBool("board", "tree-move-numbers", s.board.treeNumbers);
+    s.board.navigationButtons = ini.getBool("board", "navigation-buttons", s.board.navigationButtons);
+    s.board.evaluationButtons = ini.getBool("board", "evaluation-buttons", s.board.evaluationButtons);
+
+    s.newGame.width    = std::clamp(ini.getInt("new-game", "width", s.newGame.width), 2, MAX_BOARD);
+    s.newGame.height   = std::clamp(ini.getInt("new-game", "height", s.newGame.height), 2, MAX_BOARD);
+    s.newGame.handicap = std::clamp(ini.getInt("new-game", "handicap", s.newGame.handicap), 0, 9);
+    s.newGame.komi     = ini.getString("new-game", "komi", s.newGame.komi);
+    s.newGame.black    = ini.getString("new-game", "black", s.newGame.black);
+    s.newGame.white    = ini.getString("new-game", "white", s.newGame.white);
+
+    s.online.name     = ini.getString("online", "name", s.online.name);
+    s.online.relay    = ini.getString("online", "relay", s.online.relay);
+    s.online.room     = ini.getString("online", "room", s.online.room);
+    s.online.port     = std::clamp(ini.getInt("online", "port", s.online.port), 1, 65535);
+    s.online.address  = ini.getString("online", "address", s.online.address);
+    // Once, the address was the relay's as well.
+    if (s.online.address.starts_with("ws://")) s.online.address.clear();
+    s.online.identity = ini.getString("online", "identity", "");
+    if (s.online.identity.empty()) s.online.identity = net::RandomCode(IDENTITY_LENGTH);
+    // Each: the identity = the room key, the relay, and the name (which may
+    // have spaces, so last).
+    for (const auto& [identity, value] : ini.entries("contacts")) {
+      const usize afterKey = value.find(' '), afterRelay = value.find(' ', afterKey + 1);
+      if (afterKey == std::String::npos || afterRelay == std::String::npos) continue;
+      s.online.contacts.push_back(Contact{ identity, value.substr(afterRelay + 1), value.substr(afterKey + 1, afterRelay - afterKey - 1),
+                                           value.substr(0, afterKey) });
+    }
+
+    s.folder = ini.getString("files", "folder", s.folder);
+
+    // A control missing from the file keeps its default; one written with
+    // nothing after the = was cleared on purpose.
+    const std::Vector<ui::Control>& controls = ui::AllControls();
+    for (usize i = 0; i < controls.size(); ++i) {
+      ui::Bindings::Pair& keys = s.controls.keys[i];
+      const std::String   id   = controls[i].id;
+      keys.primary     = ui::ParseKey(ini.getString("controls", id, ui::KeyText(keys.primary)));
+      keys.alternative = ui::ParseKey(ini.getString("controls", id + "-alternative", ui::KeyText(keys.alternative)));
+    }
+    return s;
+  }
+
+  void            save() const
+  {
+    IniFile ini;
+    ini.setBool("graphics", "windowed-fullscreen", this.graphics.windowedFullscreen);
+    ini.setBool("graphics", "vsync", this.graphics.vsync);
+    ini.setInt("graphics", "fps-limit", this.graphics.fpsLimit);
+    ini.setBool("graphics", "automatic-interface-scale", this.graphics.automaticScale);
+    ini.setInt("graphics", "interface-scale", this.graphics.interfaceScale);
+    ini.setInt("graphics", "tooltip-delay", this.graphics.tooltipDelay);
+
+    ini.setInt("window", "width", this.window.width);
+    ini.setInt("window", "height", this.window.height);
+    ini.setBool("window", "maximized", this.window.maximized);
+
+    ini.setBool("board", "coordinates", this.board.coordinates);
+    ini.setBool("board", "move-numbers", this.board.moveNumbers);
+    ini.setBool("board", "next-moves", this.board.nextMoves);
+    ini.setBool("board", "tree-move-numbers", this.board.treeNumbers);
+    ini.setBool("board", "navigation-buttons", this.board.navigationButtons);
+    ini.setBool("board", "evaluation-buttons", this.board.evaluationButtons);
+
+    ini.setInt("new-game", "width", this.newGame.width);
+    ini.setInt("new-game", "height", this.newGame.height);
+    ini.setInt("new-game", "handicap", this.newGame.handicap);
+    ini.set("new-game", "komi", this.newGame.komi);
+    ini.set("new-game", "black", this.newGame.black);
+    ini.set("new-game", "white", this.newGame.white);
+
+    ini.set("online", "name", this.online.name);
+    ini.set("online", "relay", this.online.relay);
+    ini.set("online", "room", this.online.room);
+    ini.setInt("online", "port", this.online.port);
+    ini.set("online", "address", this.online.address);
+    ini.set("online", "identity", this.online.identity);
+    for (const Contact& c : this.online.contacts) ini.set("contacts", c.identity, c.key + " " + c.relay + " " + c.name);
+
+    ini.set("files", "folder", this.folder);
+
+    const std::Vector<ui::Control>& all = ui::AllControls();
+    for (usize i = 0; i < all.size(); ++i) {
+      const ui::Bindings::Pair& keys = this.controls.keys[i];
+      const std::String         id   = all[i].id;
+      ini.set("controls", id, keys.primary.isSet() ? ui::KeyText(keys.primary) : "");
+      ini.set("controls", id + "-alternative", keys.alternative.isSet() ? ui::KeyText(keys.alternative) : "");
+    }
+
+    if (!ini.save(This::path(), "Go editor settings. The editor rewrites this file, so edit it while the editor isn't running.")) {
+      TraceLog(LOG_WARNING, "SETTINGS: Couldn't write %s", This::path().string().c_str());
+    }
+  }
+
+  // %APPDATA%\GoEditor\config.ini on Windows, ~/.config/GoEditor/config.ini
+  // (or under $XDG_CONFIG_HOME) on Linux; config.ini in the working directory
+  // where there is neither.
+  static std::filesystem::path path()
+  {
+    if constexpr (config::platform == Platform::Windows)
+    {
+      if (const char* appData = std::getenv("APPDATA")) {
+        return std::filesystem::path(appData) / "GoEditor" / "config.ini";
+      }
+    }
+    if constexpr (config::platform == Platform::Linux)
+    {
+      // $XDG_CONFIG_HOME, ~/.config by default.
+      if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config) {
+        return std::filesystem::path(config) / "GoEditor" / "config.ini";
+      }
+      if (const char* home = std::getenv("HOME")) {
+        return std::filesystem::path(home) / ".config" / "GoEditor" / "config.ini";
+      }
+    }
+    return "config.ini";
+  }
+};
+
+// `percent` as an interface scale the editor offers: on the nearest step, and
+// within the range.
+constexpr i32 ClampedInterfaceScale(i32 percent)
+{
+  using G = Settings::Graphics;
+  const i32 stepped = (percent + G::SCALE_STEP / 2) / G::SCALE_STEP * G::SCALE_STEP;
+  return std::clamp(stepped, G::MIN_SCALE, G::MAX_SCALE);
+}
+
+// The interface scale for a window `width` x `height` pixels. Worked out as
+// Factorio's automatic UI scale is -- in proportion to a 1920x1080 screen
+// less the window's frame, by whichever way it is tighter, rounded down to a
+// step -- and then one step bigger: a Go editor shows much less than Factorio
+// does, and has room to show it larger. So 125% on full HD. Within the range.
+constexpr i32 AutomaticInterfaceScale(i32 width, i32 height)
+{
+  using G = Settings::Graphics;
+  constexpr i32 FULL_HD_W = 1920 - 64, FULL_HD_H = 1080 - 64;
+  const i32 fit     = std::min(width * 100 / FULL_HD_W, height * 100 / FULL_HD_H);
+  const i32 stepped = fit / G::SCALE_STEP * G::SCALE_STEP + G::SCALE_STEP;
+  return std::clamp(stepped, G::MIN_SCALE, G::MAX_SCALE);
+}
+
+// The scale the GUI is drawn at, for a window this size.
+constexpr i32 EffectiveInterfaceScale(const Settings::Graphics& graphics, i32 width, i32 height)
+{
+  return graphics.automaticScale ? AutomaticInterfaceScale(width, height) : graphics.interfaceScale;
+}
+
+// Brings the window in line with `settings`. Only touches what differs, so
+// it's fine to call whenever anything might have changed.
+
+// Windowed fullscreen: the window loses its border and covers the monitor it's
+// on, but stays an ordinary window -- not topmost, and not exclusive, so the
+// monitor never changes mode and alt-tab and other windows behave. (raylib's
+// ToggleBorderlessWindowed() makes it topmost, hence doing it by hand.) Going
+// back puts the window where it was, maximized if it was.
+
+private constexpr i32 MIN_WINDOW_W = 320;
+private constexpr i32 MIN_WINDOW_H = 240;
+
+// Letters in an editor's identity: enough that no two are ever the same.
+private constexpr usize IDENTITY_LENGTH = 16;
+
+// Where the window was before it went windowed fullscreen.
+private struct Restore {
+  bool    active    = false;
+  bool    maximized = false;
+  Vector2 position  = { 0.0f, 0.0f };
+  i32     width     = 0;
+  i32     height    = 0;
+} restore;
+
+  // namespace
+
+void ApplySettings(const Settings& settings)
+{
+  if (IsWindowState(FLAG_VSYNC_HINT) != settings.graphics.vsync) {
+    if (settings.graphics.vsync) SetWindowState(FLAG_VSYNC_HINT);
+    else                         ClearWindowState(FLAG_VSYNC_HINT);
+  }
+  SetWindowedFullscreen(settings.graphics.windowedFullscreen);
+  SetTargetFPS(settings.graphics.fpsLimit);
+}
+
+void SetWindowedFullscreen(bool on)
+{
+  if (on == restore.active) return;
+
+  if (on) {
+    restore.maximized = IsWindowMaximized();
+    if (restore.maximized) RestoreWindow();  // so the size saved is the one to go back to
+    restore.position = GetWindowPosition();
+    restore.width    = GetScreenWidth();
+    restore.height   = GetScreenHeight();
+
+    const i32     monitor = GetCurrentMonitor();
+    const Vector2 origin  = GetMonitorPosition(monitor);
+    SetWindowState(FLAG_WINDOW_UNDECORATED);
+    SetWindowPosition(i32(origin.x), i32(origin.y));
+    // One pixel taller than the monitor. A GL window that covers it exactly
+    // gets promoted by the driver to what is effectively exclusive fullscreen
+    // -- a black flash on alt-tab, nothing able to draw over it -- which is
+    // what this mode is here to avoid. The spare row is off the bottom edge.
+    SetWindowSize(GetMonitorWidth(monitor), GetMonitorHeight(monitor) + 1);
+  } else {
+    ClearWindowState(FLAG_WINDOW_UNDECORATED);
+    SetWindowSize(restore.width, restore.height);
+    SetWindowPosition(i32(restore.position.x), i32(restore.position.y));
+    if (restore.maximized) MaximizeWindow();
+  }
+  restore.active = on;
+}
+
+bool IsWindowedFullscreen() { return restore.active; }

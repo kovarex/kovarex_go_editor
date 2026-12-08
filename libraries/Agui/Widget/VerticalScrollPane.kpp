@@ -1,0 +1,15 @@
+namespace agui
+{
+  class VerticalScrollPane : public ScrollPane
+  {
+  public:
+    implicit VerticalScrollPane(const ScrollPaneStyle* parentStyle = &ScrollPane::defaultStyle)
+      : ScrollPane(parentStyle ? parentStyle : &ScrollPane::defaultStyle)
+    {
+      this.setHScrollPolicy(ScrollPolicy::Never);
+      this.style.setHorizontallySquashable(StretchRule::Auto);
+    }
+
+    virtual ~VerticalScrollPane() {}
+  };
+}

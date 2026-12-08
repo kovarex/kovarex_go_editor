@@ -1,0 +1,10 @@
+namespace agui
+{
+  enum class SwitchState : u8
+  {
+    // Saved and loaded so the values shouldn't change
+    Left = 0,
+    Right = 1,
+    None = 2
+  };
+}

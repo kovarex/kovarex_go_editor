@@ -1,0 +1,43 @@
+namespace agui
+{
+  class GuiDirection
+  {
+  public:
+    enum class Enum : u8
+    {
+      Horizontal = 0,
+      Vertical = 1
+    };
+
+    using enum Enum;
+
+    implicit GuiDirection(Enum value) : value(value) {}
+    bool operator==(const Enum value) const { return this.value == value; }
+    bool operator==(const GuiDirection& direction) const { return this.value == direction.value; }
+    implicit operator Enum() const { return this.value; }
+    u8 getIndex() const { return u8(this.value); }
+    Enum asEnum() const { return this.value; }
+
+    std::String str() const
+    {
+      switch (this.value)
+      {
+        case GuiDirection::Horizontal: return "horizontal";
+        case GuiDirection::Vertical: return "vertical";
+        default: throw std::RuntimeError("Invalid internal gui direction value.");
+      }
+    }
+
+    static GuiDirection parse(const std::String& value)
+    {
+      if (value == "horizontal")
+        return GuiDirection::Horizontal;
+      if (value == "vertical")
+        return GuiDirection::Vertical;
+      throw std::RuntimeError("unknown flow GuiDirection value: " + value);
+    }
+
+  private:
+    Enum value;
+  };
+}

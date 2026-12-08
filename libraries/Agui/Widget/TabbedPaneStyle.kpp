@@ -1,0 +1,39 @@
+namespace agui
+{
+  class TabbedPaneStyle : public Style
+  {
+  public:
+    TabbedPaneStyle(const TabbedPaneStyle* parent = nullptr)
+      : TabbedPaneStyle(nullptr, parent)
+    {}
+
+    TabbedPaneStyle(TabbedPane* relatedWidget, const TabbedPaneStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictions(this);
+    }
+
+    const TabbedPaneStyle* getParent() const { return static_cast<const TabbedPaneStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.verticalSpacing.reset();
+      this.contentFrame.reset();
+      this.tabContainerStyle.reset();
+    }
+
+    i32 getVerticalSpacing() const { return this.getProperty(&TabbedPaneStyle::verticalSpacing); }
+    void setVerticalSpacing(i32 verticalSpacing) { this.setProperty(&TabbedPaneStyle::verticalSpacing, verticalSpacing); }
+    const FrameStyle* getContentFrame() const { return this.getProperty(&TabbedPaneStyle::contentFrame); }
+    FrameStyle* initContentFrame() { return this.initProperty(&TabbedPaneStyle::contentFrame); }
+    const TableStyle* getTabContainerStyle() const { return this.getProperty(&TabbedPaneStyle::tabContainerStyle); }
+    TableStyle* initTabContainerStyle() { return this.initProperty(&TabbedPaneStyle::tabContainerStyle); }
+
+  private:
+    std::Optional<i32> verticalSpacing;
+    std::UniquePtr<FrameStyle> contentFrame;
+    std::UniquePtr<TableStyle> tabContainerStyle;
+  };
+}

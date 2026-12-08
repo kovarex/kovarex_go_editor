@@ -1,0 +1,189 @@
+namespace agui
+{
+  class TabStyle : public StyleWithClickableGraphicalSet
+  {
+  public:
+    enum class GraphicalSetType
+    {
+      Default,
+      Selected,
+      Hover,
+      GameControllerSelectedHover,
+      Press,
+      Disabled,
+      LeftEdgeSelected,
+      RightEdgeSelected
+    };
+
+    TabStyle(const TabStyle* parent = nullptr)
+      : TabStyle(nullptr, parent)
+    {}
+
+    TabStyle(Tab* relatedWidget, const TabStyle* parent = nullptr)
+      : StyleWithClickableGraphicalSet(relatedWidget, parent)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const TabStyle* getParent() const { return static_cast<const TabStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.font = nullptr;
+      this.badgeFont = nullptr;
+      this.badgeHorizontalSpacing.reset();
+      this.defaultFontColor.reset();
+      this.selectedFontColor.reset();
+      this.disabledFontColor.reset();
+      this.defaultBadgeFontColor.reset();
+      this.selectedBadgeFontColor.reset();
+      this.disabledBadgeFontColor.reset();
+      this.gameControllerSelectedHoveredGraphicalSet.reset();
+      this.overrideGraphicsOnEdges.reset();
+      this.increaseHeightWhenSelected.reset();
+      this.leftClickSound = nullptr;
+      this.leftEdgeSelectedGraphicalSet.reset();
+      this.rightEdgeSelectedGraphicalSet.reset();
+      this.defaultBadgeGraphicalSet.reset();
+      this.selectedBadgeGraphicalSet.reset();
+      this.hoverBadgeGraphicalSet.reset();
+      this.pressBadgeGraphicalSet.reset();
+      this.disabledBadgeGraphicalSet.reset();
+      this.drawGrayscalePicture.reset();
+    }
+
+    const Font* getFont() const { return this.getProperty(&TabStyle::font); }
+    const Font* getBadgeFont() const { return this.getProperty(&TabStyle::badgeFont); }
+    void setFont(const Font* font) { this.font = font; }
+    void setBadgeFont(const Font* font) { this.badgeFont = font; }
+    i16 getBadgeHorizontalSpacing() const { return this.getProperty(&TabStyle::badgeHorizontalSpacing); }
+    void setBadgeHorizontalSpacing(i16 value) { this.setProperty(&TabStyle::badgeHorizontalSpacing, value); }
+    const Color& getDefaultFontColor() const { return *this.getProperty(&TabStyle::defaultFontColor); }
+    void setDefaultFontColor(const Color& fontColor) { this.defaultFontColor.reset(new Color(fontColor)); }
+    const Color& getSelectedFontColor() const  { return *this.getProperty(&TabStyle::selectedFontColor); }
+    void setSelectedFontColor(const Color& fontColor) { this.selectedFontColor.reset(new Color(fontColor)); }
+    const Color& getDisabledFontColor() const  { return *this.getProperty(&TabStyle::disabledFontColor); }
+    void setDisabledFontColor(const Color& disabledFontColor) { this.disabledFontColor.reset(new Color(disabledFontColor)); }
+    const Color& getDefaultBadgeFontColor() const { return *this.getProperty(&TabStyle::defaultBadgeFontColor); }
+    void setDefaultBadgeFontColor(const Color& fontColor) { this.defaultBadgeFontColor.reset(new Color(fontColor)); }
+    const Color& getSelectedBadgeFontColor() const  { return *this.getProperty(&TabStyle::selectedBadgeFontColor); }
+    void setSelectedBadgeFontColor(const Color& fontColor) { this.selectedBadgeFontColor.reset(new Color(fontColor)); }
+    const Color& getDisabledBadgeFontColor() const  { return *this.getProperty(&TabStyle::disabledBadgeFontColor); }
+    void setDisabledBadgeFontColor(const Color& disabledFontColor) { this.disabledBadgeFontColor.reset(new Color(disabledFontColor)); }
+    bool getDrawGrayscalePicture() const { return this.getProperty(&TabStyle::drawGrayscalePicture); }
+    void setDrawGrayscalePicture(bool drawGrayscalePicture) { this.drawGrayscalePicture = drawGrayscalePicture; }
+
+    const ElementImageSet* getGraphicalSet(GraphicalSetType type) const
+    {
+      const TabStyle* style = &this;
+      const ElementImageSet* imageSet = nullptr;
+      while (!(imageSet = style->getLocalGraphicalSet(type)))
+        style = static_cast<const TabStyle*>(style->parent);
+      return imageSet;
+    }
+
+    const ElementImageSet* getBadgeGraphicalSet(GraphicalSetType type) const
+    {
+      const TabStyle* style = &this;
+      const ElementImageSet* imageSet = nullptr;
+      while (!(imageSet = style->getLocalBadgeGraphicalSet(type)))
+        style = static_cast<const TabStyle*>(style->parent);
+      return imageSet;
+    }
+
+    void initGraphicalSet(GraphicalSetType type, const ElementImageSet& graphicalSet)
+    {
+      switch (type)
+      {
+        case GraphicalSetType::Default, GraphicalSetType::Selected, GraphicalSetType::Hover, GraphicalSetType::GameControllerSelectedHover, GraphicalSetType::Press, GraphicalSetType::Disabled: throw std::RuntimeError("should be initialised by parent instead");
+        case GraphicalSetType::LeftEdgeSelected: this.leftEdgeSelectedGraphicalSet.reset(new ElementImageSet(graphicalSet));
+        case GraphicalSetType::RightEdgeSelected: this.rightEdgeSelectedGraphicalSet.reset(new ElementImageSet(graphicalSet));
+      }
+    }
+
+    void initBadgeGraphicalSet(GraphicalSetType type, const ElementImageSet& graphicalSet)
+    {
+      switch (type)
+      {
+        case GraphicalSetType::Default: this.defaultBadgeGraphicalSet.reset(new ElementImageSet(graphicalSet));
+        case GraphicalSetType::Selected: this.selectedBadgeGraphicalSet.reset(new ElementImageSet(graphicalSet));
+        case GraphicalSetType::Hover: this.hoverBadgeGraphicalSet.reset(new ElementImageSet(graphicalSet));
+        case GraphicalSetType::Press: this.pressBadgeGraphicalSet.reset(new ElementImageSet(graphicalSet));
+        case GraphicalSetType::Disabled: this.disabledBadgeGraphicalSet.reset(new ElementImageSet(graphicalSet));
+        case GraphicalSetType::GameControllerSelectedHover, GraphicalSetType::LeftEdgeSelected,
+             GraphicalSetType::RightEdgeSelected:
+          return;
+      }
+    }
+
+    bool shouldOverrideGraphicsOnEdges() const { return this.getProperty(&TabStyle::overrideGraphicsOnEdges); }
+    void setOverrideGraphicsOnEdges(bool overrideGraphicsOnEdges) { this.overrideGraphicsOnEdges = overrideGraphicsOnEdges; }
+    bool shouldIncreaseHeightWhenSelected() const { return this.getProperty(&TabStyle::increaseHeightWhenSelected); }
+    void setIncreaseHeightWhenSelected(bool increaseHeightWhenSelected) { this.increaseHeightWhenSelected = increaseHeightWhenSelected; }
+    const Sound* getLeftClickSound() const { return this.getPropertyOptional(&TabStyle::leftClickSound); }
+    void setLeftClickSound(const Sound* leftClickSound) { this.leftClickSound = leftClickSound; }
+
+  private:
+    const ElementImageSet* getLocalGraphicalSet(GraphicalSetType type) const
+    {
+      switch (type)
+      {
+        case GraphicalSetType::Default: return this.defaultGraphicalSet.get();
+        case GraphicalSetType::Selected: return this.selectedGraphicalSet.get();
+        case GraphicalSetType::Hover: return this.hoveredGraphicalSet.get();
+        case GraphicalSetType::GameControllerSelectedHover: return this.gameControllerSelectedHoveredGraphicalSet.get();
+        case GraphicalSetType::Press: return this.clickedGraphicalSet.get();
+        case GraphicalSetType::Disabled: return this.disabledGraphicalSet.get();
+        case GraphicalSetType::LeftEdgeSelected: return this.leftEdgeSelectedGraphicalSet.get();
+        case GraphicalSetType::RightEdgeSelected: return this.rightEdgeSelectedGraphicalSet.get();
+      }
+      return nullptr;
+    } // only from this class
+
+    const ElementImageSet* getLocalBadgeGraphicalSet(GraphicalSetType type) const
+    {
+      switch (type)
+      {
+        case GraphicalSetType::Default: return this.defaultBadgeGraphicalSet.get();
+        case GraphicalSetType::Selected: return this.selectedBadgeGraphicalSet.get();
+        case GraphicalSetType::Hover: return this.hoverBadgeGraphicalSet.get();
+        case GraphicalSetType::Press: return this.pressBadgeGraphicalSet.get();
+        case GraphicalSetType::Disabled: return this.disabledBadgeGraphicalSet.get();
+        case GraphicalSetType::GameControllerSelectedHover, GraphicalSetType::LeftEdgeSelected,
+             GraphicalSetType::RightEdgeSelected:
+          return nullptr;
+      }
+      return nullptr;
+    } // only from this class
+
+    const Font* font = nullptr;
+    const Font* badgeFont = nullptr;
+
+    std::Optional<i16> badgeHorizontalSpacing;
+
+    std::UniquePtr<Color> defaultFontColor;
+    std::UniquePtr<Color> selectedFontColor;
+    std::UniquePtr<Color> disabledFontColor;
+
+    std::UniquePtr<Color> defaultBadgeFontColor;
+    std::UniquePtr<Color> selectedBadgeFontColor;
+    std::UniquePtr<Color> disabledBadgeFontColor;
+
+    // replaces selectedGraphicalSet when the tab is the first/last. Should be used when tab container has 0 padding to connect to the frame.
+    std::Optional<bool> overrideGraphicsOnEdges;
+    // To create the overlap of tabs to 'absorb into' the frame under it.
+    std::Optional<bool> increaseHeightWhenSelected;
+
+    std::UniquePtr<ElementImageSet> leftEdgeSelectedGraphicalSet;
+    std::UniquePtr<ElementImageSet> rightEdgeSelectedGraphicalSet;
+
+    std::UniquePtr<ElementImageSet> defaultBadgeGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedBadgeGraphicalSet;
+    std::UniquePtr<ElementImageSet> hoverBadgeGraphicalSet;
+    std::UniquePtr<ElementImageSet> pressBadgeGraphicalSet;
+    std::UniquePtr<ElementImageSet> disabledBadgeGraphicalSet;
+    std::Optional<bool> drawGrayscalePicture;
+  };
+}

@@ -1,0 +1,166 @@
+suite Files
+{
+  using PageOfTestFiles = ui::Pages::Page;
+  namespace fsOfTestFiles = std::filesystem;
+
+  // On the file page, which is up: types the name, and confirms with the
+  // button or with Enter.
+  void chooseFile(TestScenarioGui& scenario, const std::String& name, bool enter)
+  {
+    require(scenario.pageOpen(PageOfTestFiles::Files));
+    agui::Window& page = scenario.pages().files.root();
+    scenario.fillField(page, "File name", name);
+    if (enter)
+      scenario.pressEnter();
+    else
+      scenario.click(scenario.getWidget<agui::Widget>(page, [](agui::Widget* widget) {
+        return widget->getText() == "Save" || widget->getText() == "Open";
+      }));
+  }
+
+  test SaveAs
+  {
+    for (bool enter : { false, true })
+    {
+      TestScenarioGui scenario;
+      scenario.clickPoint(3, 3);
+      scenario.clickSelectText("Save as");
+      require(scenario.pageOpen(PageOfTestFiles::Files));
+      require(scenario.pages().files.root().title.getText() == "Save as");
+      chooseFile(scenario, "first.sgf", enter);
+
+      const fsOfTestFiles::path file = TestScenarioGui::folder() / "first.sgf";
+      require(!scenario.pages().isOpen());
+      require(fsOfTestFiles::exists(file));
+      require(ReadFile(file).find(";B[dd]") != std::String::npos);
+      require(scenario.app().file() == file);
+      require(!scenario.game().modified());
+      require(scenario.shows("Saved first.sgf."));
+    }
+  }
+
+  test SaveUntitledAsksForAName
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickSelectText("Save");
+    require(scenario.pageOpen(PageOfTestFiles::Files));
+    agui::TextField* name = scenario.field(scenario.pages().files.root(), "File name");
+    require(name->getText() == "game.sgf");
+    // The field doesn't have the caret when the page opens: Enter needs it.
+    scenario.click(name);
+    scenario.pressEnter();
+
+    require(fsOfTestFiles::exists(TestScenarioGui::folder() / "game.sgf"));
+  }
+
+  test SaveAgainWritesTheSameFile
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickSelectText("Save as");
+    chooseFile(scenario, "game.sgf", true);
+
+    scenario.clickPoint(15, 15);
+    require(scenario.game().modified());
+    scenario.clickSelectText("Save");
+    require(!scenario.pages().isOpen());
+    require(!scenario.game().modified());
+    const std::String text = ReadFile(TestScenarioGui::folder() / "game.sgf");
+    require(text.find(";B[dd]") != std::String::npos);
+    require(text.find(";W[pp]") != std::String::npos);
+
+    scenario.clickPoint(15, 3);
+    scenario.press(KEY_S, GuiControl::Ctrl);
+    require(!scenario.game().modified());
+    require(ReadFile(TestScenarioGui::folder() / "game.sgf").find(";B[pd]") != std::String::npos);
+  }
+
+  test GameInfoIsSaved
+  {
+    TestScenarioGui scenario;
+    scenario.clickSelectText("New");
+    scenario.fillField(scenario.pages().newGame.root(), "Black", "Go Seigen");
+    scenario.pressEnter();
+    scenario.clickSelectText("Save as");
+    chooseFile(scenario, "info.sgf", true);
+    require(ReadFile(TestScenarioGui::folder() / "info.sgf").find("PB[Go Seigen]") != std::String::npos);
+  }
+
+  test OpenByName
+  {
+    TestScenarioGui scenario;
+    WriteFile(TestScenarioGui::folder() / "old.sgf", "(;GM[1]FF[4]SZ[13]PB[Black One]PW[White Two];B[cc];W[kk])");
+    scenario.clickSelectText("Open");
+    require(scenario.pages().files.root().title.getText() == "Open");
+    chooseFile(scenario, "old.sgf", false);
+
+    require(!scenario.pages().isOpen());
+    require(scenario.app().file() == TestScenarioGui::folder() / "old.sgf");
+    require(scenario.game().width() == 13);
+    require(scenario.game().root().get("PB") == "Black One");
+    require(!scenario.game().modified());
+  }
+
+  test OpenByDoubleClick
+  {
+    TestScenarioGui scenario;
+    WriteFile(TestScenarioGui::folder() / "listed.sgf", "(;GM[1]FF[4]SZ[19];B[dd])");
+    scenario.press(KEY_O, GuiControl::Ctrl);
+    require(scenario.pageOpen(PageOfTestFiles::Files));
+    scenario.doubleClick(scenario.getWidget<agui::Widget>(scenario.pages().files.root(),
+                                                          [](agui::Widget* widget) { return widget->getText() == "listed.sgf"; }));
+
+    require(!scenario.pages().isOpen());
+    require(scenario.app().file() == TestScenarioGui::folder() / "listed.sgf");
+  }
+
+  test OpenFromTheCommandLine
+  {
+    const fsOfTestFiles::path file = TestScenarioGui::folder().parent_path() / "given.sgf";
+    WriteFile(file, "(;GM[1]FF[4]SZ[9]PB[Given];B[ee])");
+    TestScenarioGui scenario({ file });
+
+    require(scenario.app().file() == file);
+    require(scenario.game().width() == 9);
+    require(scenario.game().root().get("PB") == "Given");
+  }
+
+  test BrokenFileSaysWhy
+  {
+    TestScenarioGui scenario;
+    WriteFile(TestScenarioGui::folder() / "broken.sgf", "this is not a game");
+    const Game* before = &scenario.game();
+    scenario.clickSelectText("Open");
+    chooseFile(scenario, "broken.sgf", true);
+
+    require(&scenario.game() == before);
+    require(scenario.app().file().empty());
+    require(scenario.findWidget<agui::Widget>([](agui::Widget* widget) {
+      return widget->getText().starts_with("Couldn't read broken.sgf");
+    }));
+  }
+
+  test SaveThenOpenRoundTrip
+  {
+    {
+      TestScenarioGui scenario;
+      scenario.clickPoint(3, 3);
+      scenario.clickPoint(15, 15);
+      scenario.clickPoint(2, 16);
+      scenario.clickSelectText("Save as");
+      chooseFile(scenario, "round.sgf", true);
+    }
+    // folder() is emptied by the next scenario, so the file is kept aside.
+    const fsOfTestFiles::path kept = TestScenarioGui::folder().parent_path() / "round.sgf";
+    fsOfTestFiles::copy_file(TestScenarioGui::folder() / "round.sgf", kept, fsOfTestFiles::copy_options::overwrite_existing);
+
+    TestScenarioGui scenario({ kept });
+    require(scenario.game().moveNumber() == 0);
+    scenario.clickSelectText(">|");
+    require(scenario.game().moveNumber() == 3);
+    require(scenario.stone(3, 3) == Stone::Black);
+    require(scenario.stone(15, 15) == Stone::White);
+    require(scenario.stone(2, 16) == Stone::Black);
+  }
+}

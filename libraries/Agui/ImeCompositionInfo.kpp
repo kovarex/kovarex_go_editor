@@ -1,0 +1,9 @@
+namespace agui
+{
+  struct ImeCompositionInfo
+  {
+    std::String text;
+    // The offset, in unicode codepoints, of the cursor, relative to the start of the text.
+    i32 cursorOffset = 0;
+  };
+}

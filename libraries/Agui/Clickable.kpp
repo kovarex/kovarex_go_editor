@@ -1,0 +1,165 @@
+namespace agui
+{
+  /** Manages mouse based states - hover and clicked. */
+  class Clickable : public Widget
+  {
+  public:
+    enum class ClickState
+    {
+      DEFAULT,
+      HOVERED,
+      CLICKED
+    };
+
+  protected:
+    virtual void changeClickState(Clickable::ClickState state)
+    {
+      if (this.state == state)
+        return;
+      this.state = state;
+      this.callRecursively([hovered = this.state != ClickState::DEFAULT](agui::Widget* widget){ widget->setParentHovered(hovered); });
+      this.onClickStateChanged();
+    } // Internally changes the widget's state.
+
+  public:
+    Clickable() = default;
+    /** Determines the state of the button when the mouse leaves and the mouse is down. */
+    void setMouseLeaveState(Clickable::ClickState state) { this.mouseLeaveState = state; }
+    /** @return The state of the button when the mouse leaves and the mouse is down. */
+    Clickable::ClickState getMouseLeaveState() const { return this.mouseLeaveState; }
+    Clickable::ClickState getClickState() const { return this.state; }
+
+    Clickable::ClickState getClickStateForRendering() const
+    {
+      switch (this.state)
+      {
+        case ClickState::DEFAULT:
+          if (this.renderAsHovered)
+            return ClickState::HOVERED;
+          fallthrough;
+        case ClickState::HOVERED, ClickState::CLICKED:
+      }
+      return this.getClickState();
+    }
+
+    bool isMouseInside() const { return this.mouseIsInside; }
+    bool isMouseDown() const { return this.mouseIsDown; }
+
+    void setClickState(Clickable::ClickState state)
+    {
+      this.changeClickState(state);
+    } // Manually sets the button state. Will be changed when the button gets an event.
+
+    void setRenderAsHovered(bool value) { this.renderAsHovered = value; }
+
+    void resetMouseState()
+    {
+      this.state = Clickable::defaultState;
+      this.mouseIsDown = false;
+      this.clickStateLocked = false;
+      this.mouseLeaveState = Clickable::defaultState;
+      this.mouseIsInside = false;
+      this.callRecursively([](agui::Widget* widget){ widget->setParentHovered(false); });
+    }
+
+    virtual void modifyClickState()
+    {
+      if (this.clickStateLocked)
+        return;
+      if (!this.isEnabled())
+      {
+        this.changeClickState(ClickState::DEFAULT);
+        return;
+      }
+      if (this.mouseIsDown && this.mouseIsInside)
+        this.changeClickState(ClickState::CLICKED);
+      else if (this.mouseIsDown && !this.mouseIsInside)
+        this.changeClickState(this.getMouseLeaveState());
+      else if (!this.mouseIsDown && this.mouseIsInside)
+        this.changeClickState(ClickState::HOVERED);
+      else
+        this.changeClickState(ClickState::DEFAULT);
+    } // Changes the button's state based on the mouse.
+
+    virtual void onClickStateChanged() {}
+
+    virtual void focusGained(TabbedIn tabbedIn) override
+    {
+      Widget::focusGained(tabbedIn);
+      this.clickStateLocked = false;
+      this.modifyClickState();
+    }
+
+    virtual void focusLost() override
+    {
+      Widget::focusLost();
+      this.clickStateLocked = false;
+      this.mouseIsDown = false;
+      this.modifyClickState();
+    }
+
+    virtual bool mouseEnter(const MouseEvent& mouseEvent) override
+    {
+      super::mouseEnter(mouseEvent);
+      this.mouseIsInside = true;
+      this.modifyClickState();
+      return true;
+    }
+
+    virtual bool mouseLeave(const MouseEvent& mouseEvent) override
+    {
+      super::mouseLeave(mouseEvent);
+      this.mouseIsInside = false;
+      this.modifyClickState();
+      return true;
+    }
+
+    virtual bool mouseDown(const MouseEvent&) override
+    {
+      this.mouseIsDown = true;
+      if (this.shouldPlaySound())
+        if (auto* style = dynamic_cast<const StyleWithClickableGraphicalSet*>(this.getStyle()))
+          if (const Sound* sound = style->getLeftClickSound())
+            sound->play(1);
+      this.modifyClickState();
+      return true;
+    }
+
+    virtual bool mouseUp(const MouseEvent& mouseEvent) override
+    {
+      if (!this.isIncludedInMouseButtonFilter(mouseEvent.getButton()))
+        return false;
+      this.mouseIsDown = false;
+      this.modifyClickState();
+      return true;
+    }
+
+    virtual bool shouldPlaySound() const { return true; }
+    virtual Widget* getWidgetUnderMouse(Point, Point, Rectangle, TransparentValue) override { return &this; } // internal widgets are ignored
+
+    virtual bool isToggleButton() const { return false; }
+    virtual bool isToggled() const { return false; }
+
+    virtual Widget& setEnabled(bool enabled) override
+    {
+      if (this.isEnabled() == enabled)
+        return this;
+      this.resetMouseState();
+      return super::setEnabled(enabled);
+    }
+
+    virtual Widget* getGameControllerHoveredChildInternal() override { return &this; }
+    virtual Clickable* asClickable() override { return &this; }
+
+    static constexpr Clickable::ClickState defaultState = ClickState::DEFAULT;
+
+  protected:
+    Clickable::ClickState state = This::defaultState;
+    bool mouseIsInside = false;
+    bool renderAsHovered = false;
+    bool mouseIsDown = false;
+    bool clickStateLocked = false; // State can't be changed by modifyClickState as long as this is on.
+    bool inputDisabled = false;
+    Clickable::ClickState mouseLeaveState = This::defaultState;
+  };
+}

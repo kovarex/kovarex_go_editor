@@ -1,0 +1,618 @@
+// The application: the window, the game being edited and the file it came
+// from, and the frame loop. Each frame the shortcuts are read first, then the
+// Gui runs, then whatever either asked for is done.
+//
+// The App is what deals with files: opening, saving, starting a new game, and
+// asking first when any of those -- or closing the window -- would throw
+// away unsaved changes.
+
+class App {
+public:
+  // Opens the first of `files` (a file double-clicked in Explorer arrives on
+  // the command line), or starts with an empty board.
+  App(const std::Vector<std::filesystem::path>& files)
+  {
+    ApplySettings(this.settings);
+    // Whoever is met on a relay goes on the list of people met.
+    this.sharing.setContacts(&this.settings.online.contacts);
+
+    // The shortcuts are read before the Gui each frame; the keys they take
+    // never reach it.
+    this.gui.setKeyFilter([&this](i32 key) { return this.shortcuts.claimed(key); });
+
+    if (files.empty() || !this.open(files.front())) this.emptyBoard();
+  }
+
+  // Runs until the window closes.
+  i32 run()
+  {
+    while (!this.quitRequested) this.frame();
+    this.settings.save();  // for the window size, if nothing else
+    return 0;
+  }
+
+  // One frame of run(): the tests run the editor a frame at a time, and look
+  // at what it holds in between.
+  void frame()
+  {
+    const f32 dt = GetFrameTime();
+
+    // Shortcuts first, before the Gui hands the same keys to whatever has the
+    // focus. Whether a text box has the caret is last frame's answer, which is
+    // the one the player was looking at.
+    // While the Controls page waits for keys, they are for it, and nothing is
+    // a shortcut; a click anywhere gives up waiting (and, on one of its
+    // buttons, starts again).
+    std::Vector<Command> keys;
+    ui::ControlsPage& controls = this.gui.pages().controls;
+    if (controls.waiting()) {
+      if (input::IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || input::IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) controls.stop();
+      else if (const std::Optional<ui::KeyCombo> pressed = this.shortcuts.capture()) controls.assign(*pressed);
+    } else {
+      keys = this.shortcuts.poll(this.settings.controls, this.gui.editor().typing(), this.gui.pages().isOpen());
+    }
+
+    // Settings next: a change made last frame -- a new interface scale, say --
+    // is in place before the Gui lays itself out for this one.
+    this.updateSettings();
+    this.gui.update(dt);
+
+    for (Command c : keys) this.handle(c);
+    for (Command c : this.gui.editor().takeCommands()) this.handle(c);
+    this.handlePages();
+    this.handleDroppedFiles();
+    this.handleClose();
+    this.updateSharing();
+    this.updateTitle();
+
+    BeginDrawing();
+    ClearBackground(cfg::BACKGROUND_COLOR);
+    this.gui.draw();
+    EndDrawing();
+    input::NextFrame();
+  }
+
+  Game*                        currentGame() const { return this.game.get(); }
+  const std::filesystem::path& file() const { return this.path; }
+  ui::GuiLayer&                interface() { return this.gui; }
+  Settings&                    config() { return this.settings; }
+  bool                         quitting() const { return this.quitRequested; }
+
+private:
+  // Opens the window on construction and closes it on destruction. Declared
+  // before every member that needs the GL context, so it brackets them.
+  struct Window {
+    Window(const Settings& settings)
+    {
+      SetConfigFlags(FLAG_WINDOW_RESIZABLE | (settings.graphics.vsync ? FLAG_VSYNC_HINT : 0));
+      InitWindow(settings.window.width, settings.window.height, cfg::APP_NAME);
+      SetWindowMinSize(cfg::MIN_WINDOW_W, cfg::MIN_WINDOW_H);
+      // Esc belongs to the editor; closing is the close button's job.
+      SetExitKey(KEY_NULL);
+
+      // A window too big for this screen -- the default on a full HD monitor,
+      // whose taskbar and title bar leave less than its 1016 lines, or a size
+      // saved on a bigger monitor -- opens maximized instead. That is as big as
+      // it can be, and on full HD the interface still comes out at its 125%.
+      if (settings.window.maximized || !platform::WindowFitsOnScreen(GetWindowHandle())) MaximizeWindow();
+
+      if constexpr (config::platform == Platform::Linux)
+      {
+        // Windows gives the window the exe's own icon (resources/goeditor.rc);
+        // elsewhere it is given here, from the copy embedded for the About page.
+        ::Image icon = LoadImageFromMemory(".png", APP_ICON_PNG, i32(APP_ICON_PNG_SIZE));
+        SetWindowIcon(icon);
+        UnloadImage(icon);
+      }
+    }
+
+    ~Window()
+    {
+      ui::UnloadFonts();
+      agui_raylib::ReleaseCursors();
+      CloseWindow();
+    }
+
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
+  };
+
+  // What to do once the unsaved-changes question has been answered.
+  enum class After { None, NewGame, Open, Quit };
+
+  void handle(Command command)
+  {
+    ui::Pages& pages = this.gui.pages();
+
+    switch (command) {
+    case Command::NewGame:
+      pages.newGame.refresh();
+      pages.open(ui::Pages::Page::NewGame);
+    case Command::Open:
+      this.showFiles(false);
+    case Command::Save:
+      this.saveOrAsk();
+    case Command::SaveAs:
+      this.showFiles(true);
+    case Command::GameInfo:
+      if (this.game) pages.gameInfo.load(this.game->root());
+      pages.open(ui::Pages::Page::GameInfo);
+    case Command::Settings:
+      pages.settings.open();
+      pages.settings.setAssociation(platform::IsSgfAssociated() ? ".sgf files open in this program."
+                                                                : ".sgf files open in something else, or nothing.",
+                                    platform::IsSgfAssociated());
+      pages.open(ui::Pages::Page::Settings);
+    case Command::AiSensei:
+      this.sendToAiSensei();
+    case Command::Host:
+      pages.host.refresh();
+      pages.open(ui::Pages::Page::Host);
+    case Command::Join:
+      pages.join.refresh();
+      pages.open(ui::Pages::Page::Join);
+    case Command::About:
+      pages.open(ui::Pages::Page::About);
+    case Command::Controls:
+      pages.controls.open();
+      pages.open(ui::Pages::Page::Controls);
+    case Command::ScaleUp, Command::ScaleDown, Command::ScaleAutomatic:
+      this.scale(command);
+    case Command::FocusSearch:
+      pages.focusSearch();
+    case Command::Cancel:
+      // Esc on a page first closes its search, if that is open, and then is
+      // the page's Back button.
+      if (pages.cancelSearch()) break;
+      if (pages.isOpen()) {
+        pages.close();
+        this.after = After::None;
+      } else {
+        this.gui.editor().run(command);
+      }
+    default:
+      this.gui.editor().run(command);
+    }
+  }
+
+  void handlePages()
+  {
+    ui::Pages& pages = this.gui.pages();
+
+    switch (pages.takeAction()) {
+    case ui::Pages::Action::StartGame:
+      this.settings.save();  // so the next New game starts where this one did
+      this.guard(After::NewGame);
+    case ui::Pages::Action::ApplyGameInfo:
+      if (this.game) this.game->setGameInfo(pages.gameInfo.values());
+    case ui::Pages::Action::FileChosen:
+      this.settings.folder = platform::ToUtf8(pages.files.folder());
+      if (!this.saving) {
+        this.guard(After::Open, pages.chosenFile());
+      } else if (this.save(pages.chosenFile()) && this.after != After::None) {
+        // Saved as part of answering "save the changes first?"
+        this.proceed();
+      }
+    case ui::Pages::Action::Save:
+      if (this.path.empty()) this.showFiles(true);  // then on to `after` once it's saved
+      else if (this.save(this.path)) this.proceed();
+    case ui::Pages::Action::Discard:
+      this.proceed();
+    case ui::Pages::Action::Associate: {
+      std::String error;
+      if (platform::AssociateSgfFiles(&error)) pages.settings.setAssociation("Done: double-click a .sgf file and it opens here.", true);
+      else                                    pages.settings.setAssociation(error, false);
+    }
+    case ui::Pages::Action::SaveSettings:
+      // Only now does anything the page changed take effect: updateSettings()
+      // applies it from here on.
+      this.settings.graphics = pages.settings.draft().graphics;
+      this.settings.board    = pages.settings.draft().board;
+      this.settings.save();
+    case ui::Pages::Action::SaveControls:
+      this.settings.controls = pages.controls.draft();
+      this.settings.save();
+    case ui::Pages::Action::Online: {
+      // The name, addresses and codes are kept for next time, whatever was asked.
+      OnlineSetup&       online = this.settings.online;
+      const std::String& name   = online.name;
+      const usize       index  = pages.contact();
+      using Request             = ui::OnlinePage::Request;
+      switch (pages.onlineRequest()) {
+      case Request::Connect:
+        if (index < online.contacts.size()) {
+          const Contact& with = online.contacts[index];
+          this.sharing.join(with.relay, with.key, name, online.identity);
+        }
+      case Request::Forget:
+        if (index < online.contacts.size()) online.contacts.erase(online.contacts.begin() + i64(index));
+      case Request::OpenRoom:   this.sharing.join(online.relay, "", name, online.identity);
+      case Request::JoinRoom:   this.sharing.join(online.relay, online.room, name, online.identity);
+      case Request::JoinDirect: this.sharing.join(online.address, "", name, online.identity);
+      case Request::Host: {
+        std::String error;
+        if (!this.sharing.host(online.port, name, online.identity, &error)) this.gui.editor().message(error, false);
+      }
+      case Request::Leave:
+        this.sharing.leave();
+        this.gui.editor().message("Left the session.");
+      }
+      this.settings.save();
+    }
+    case ui::Pages::Action::OpenProjectPage: {
+      std::String error;
+      if (!platform::OpenInBrowser(ui::PROJECT_URL, &error)) this.gui.editor().message(error, false);
+    }
+    case ui::Pages::Action::DiscardSettings:
+      // the page's draft is dropped, and the settings were never touched
+    case ui::Pages::Action::Back:
+      this.after = After::None;
+    case ui::Pages::Action::None:
+    }
+  }
+
+  void handleDroppedFiles()
+  {
+    if (!IsFileDropped()) return;
+    FilePathList files = LoadDroppedFiles();
+    // GLFW hands the names over in UTF-8.
+    const std::filesystem::path first = files.count > 0 ? platform::FromUtf8(files.paths[0]) : std::filesystem::path();
+    UnloadDroppedFiles(files);
+    if (!first.empty()) this.guard(After::Open, first);
+  }
+
+  void handleClose()
+  {
+    if (!WindowShouldClose()) return;
+    // Not yet: the answer to "save first?" decides. Cleared in GLFW, raylib
+    // reads it again at the end of the frame.
+    glfwSetWindowShouldClose(glfwGetCurrentContext(), GLFW_FALSE);
+    this.guard(After::Quit);
+  }
+
+  void updateSettings()
+  {
+    this.gui.pages().settings.setAutomaticScale(AutomaticInterfaceScale(GetScreenWidth(), GetScreenHeight()));
+
+    const Settings::Graphics& graphics = this.settings.graphics;
+
+    // The scale drawn at: on automatic, it follows the window as it is resized.
+    if (const i32 scale = EffectiveInterfaceScale(graphics, GetScreenWidth(), GetScreenHeight()); scale != this.shownScale) {
+      this.gui.setScale(scale);
+      this.shownScale = scale;
+    }
+
+    this.gui.editor().setBoardOptions(ui::BoardView::Options{ this.settings.board.coordinates, this.settings.board.moveNumbers,
+                                                          this.settings.board.nextMoves });
+    this.gui.editor().setTreeNumbers(this.settings.board.treeNumbers);
+    this.gui.editor().setNavigationButtons(this.settings.board.navigationButtons);
+    this.gui.editor().setEvaluation(this.settings.board.evaluationButtons);
+    this.gui.editor().setBindings(this.settings.controls);
+    this.gui.pages().setSearchShortcut(this.settings.controls.keysFor(Command::FocusSearch));
+
+    // Bring the window and the Gui in line with the settings, when Confirm on
+    // the settings page (or the scale's shortcut) has changed them.
+    if (this.settings.graphics != this.applied.graphics || this.settings.board != this.applied.board) {
+      if (this.settings.graphics.tooltipDelay != this.applied.graphics.tooltipDelay) {
+        this.gui.setTooltipDelay(this.settings.graphics.tooltipDelay);
+      }
+      ApplySettings(this.settings);
+      this.applied = this.settings;
+    }
+
+    // Remember the window as the player left it. Not while windowed fullscreen,
+    // which would record the monitor's size, nor maximized, which would record
+    // the maximized size in place of the one to restore to, nor minimized, which
+    // Windows reports as 0x0.
+    if (!IsWindowedFullscreen() && !IsWindowMinimized()) {
+      this.settings.window.maximized = IsWindowMaximized();
+      if (!this.settings.window.maximized) {
+        this.settings.window.width  = GetScreenWidth();
+        this.settings.window.height = GetScreenHeight();
+      }
+    }
+  }
+
+  // The interface scale's controls: a step up or down, or back to automatic.
+  void scale(Command command)
+  {
+    // A step up or down, from anywhere -- from the automatic scale, which it
+    // leaves for a manual one, as Factorio's do -- or back to automatic. Kept
+    // and applied at once, unless the settings page is up: there it is one
+    // more change to the page's draft, which only Confirm keeps.
+    const bool onPage = this.gui.pages().current() == ui::Pages::Page::Settings;
+    Settings::Graphics& graphics = onPage ? this.gui.pages().settings.draft().graphics : this.settings.graphics;
+    if (command == Command::ScaleAutomatic) {
+      if (graphics.automaticScale) return;
+      graphics.automaticScale = true;
+    } else {
+      const i32 step = command == Command::ScaleUp ? Settings::Graphics::SCALE_STEP : -Settings::Graphics::SCALE_STEP;
+      const i32 from = graphics.automaticScale ? AutomaticInterfaceScale(GetScreenWidth(), GetScreenHeight())
+                                               : graphics.interfaceScale;
+      graphics.interfaceScale = ClampedInterfaceScale(from + step);
+      graphics.automaticScale = false;
+    }
+    if (onPage) this.gui.pages().settings.refresh();
+    else        this.settings.save();
+  }
+
+  void updateTitle()
+  {
+    const bool        changed = this.game && this.game->modified();
+    const std::String title   = this.name() + (changed ? " *" : "");
+    if (title == this.shownTitle) return;
+    this.shownTitle = title;
+    this.gui.editor().setTitle(title);
+    SetWindowTitle((title + " - " + cfg::APP_NAME).c_str());
+  }
+
+  // Sends this frame's edits to the others sharing the game, and applies
+  // theirs; the lines drawn on the board both ways.
+  void updateSharing()
+  {
+    ui::EditorView& editor = this.gui.editor();
+    // Drawn here: to the others. (Without a session the lines are only here.)
+    for (const net::StrokePart& part : editor.takeStrokes()) this.sharing.sendStroke(part);
+    if (this.game) this.sharing.update(*this.game);
+    // In a session now -- hosting, or welcomed into one: the Host or Join page
+    // has done its job, and goes.
+    const bool            joined = this.sharing.joined();
+    const ui::Pages::Page page  = this.gui.pages().current();
+    const bool            online = page == ui::Pages::Page::Host || page == ui::Pages::Page::Join;
+    if (joined && !this.wasJoined && online) this.gui.pages().close();
+    this.wasJoined = joined;
+    for (const net::Session::Event& e : this.sharing.takeStrokes()) {
+      editor.addStroke(e.author, this.sharing.colourOf(e.author), e.stroke);
+    }
+    editor.setOwnColour(this.sharing.ownColour());
+    for (const std::String& message : this.sharing.takeMessages()) editor.message(message);
+    if (this.sharing.contactsChanged()) this.settings.save();
+
+    ui::EditorView::Presence presence;
+    if (const net::Session* s = this.sharing.current()) {
+      using Mode      = ui::EditorView::Presence::Mode;
+      presence.mode   = s->isHost() || this.sharing.started() ? Mode::Hosting : s->isJoined() ? Mode::Joined : Mode::Connecting;
+      presence.people = s->participants();
+      presence.self   = s->self();
+    }
+    editor.showPresence(presence);
+
+    // The Online page, while it is up, shows the session as it is.
+    if (online) {
+      ui::OnlinePage::Status status;
+      if (const net::Session* s = this.sharing.current()) {
+        status.active = true;
+        status.people = s->participants();
+        status.self   = s->self();
+        if (s->isHost()) {
+          std::String where;
+          for (const std::String& address : this.sharing.addresses()) {
+            if (!where.empty()) where << " or ";
+            const std::String host = address.find(':') != std::String::npos ? "[" + address + "]" : address;
+            where << (s->port() == net::DEFAULT_PORT ? host : host + ":" + std::toString(s->port()));
+          }
+          status.what = "Hosting. Others join at " + (where.empty() ? std::String("this computer's address") : where) + ".";
+        } else if (const Contact* with = this.sharing.pairRoom()) {
+          status.what = "In the room you share with " + with->name + ", on the relay.";
+        } else if (s->isJoined()) {
+          if (s->room().empty()) {
+            status.what = "In the session.";
+          } else {
+            status.what = "On the relay. Someone new joins with the invite code; the people you met can connect to you "
+                          "without it.";
+            status.code = s->room();
+          }
+        } else {
+          status.what = "Connecting to " + this.sharing.address() + "...";
+        }
+      }
+      (page == ui::Pages::Page::Host ? this.gui.pages().host : this.gui.pages().join).show(status);
+    }
+  }
+
+  // Asks about unsaved changes, if there are any, and then does `then`.
+  void guard(After then, const std::filesystem::path& file = {})
+  {
+    // Something else is taking over the screen: whatever the settings page
+    // changed and didn't confirm goes, as if Back had been pressed.
+    if (this.gui.pages().current() == ui::Pages::Page::Settings) this.gui.pages().close();
+    this.after     = then;
+    this.afterFile = file;
+    if (this.game && this.game->modified()) {
+      this.gui.pages().confirm.setFile(this.name());
+      this.gui.pages().open(ui::Pages::Page::Confirm);
+      return;
+    }
+    this.proceed();
+  }
+
+  void proceed()
+  {
+    const After what = this.after;
+    this.after = After::None;
+    switch (what) {
+    case After::NewGame: this.newGame();
+    case After::Open:    this.open(this.afterFile);
+    case After::Quit:    this.quitRequested = true;
+    case After::None:
+    }
+  }
+
+  // A game as the New game page is set up; at startup, an empty 19x19
+  // board, whatever that page was last set to -- no handicap stones, other
+  // size or players' names that nobody asked for this time.
+  void newGame() { this.start(this.settings.newGame); }
+
+  void emptyBoard()
+  {
+    this.start(GameSetup{});
+  }
+
+  void start(GameSetup setup)
+  {
+    setup.date = Today();
+    this.game = std::makeUnique<Game>(setup);
+    this.path.clear();
+    this.gui.editor().show(this.game.get());
+  }
+
+  bool open(const std::filesystem::path& file)
+  {
+    ui::EditorView& editor = this.gui.editor();
+    const std::String fileName = platform::ToUtf8(file.filename());
+
+    std::String error;
+    const std::Optional<std::String> text = platform::ReadText(file, &error);
+    if (!text) {
+      editor.message(error, false);
+      return false;
+    }
+    std::Optional<sgf::Collection> parsed = sgf::Parse(*text, &error);
+    if (!parsed) {
+      editor.message("Couldn't read " + fileName + ": " + error + ".", false);
+      return false;
+    }
+    const std::String gm = parsed->games.front()->get("GM");
+    if (!gm.empty() && gm != "1") {
+      editor.message(fileName + " is a record of some other game than Go (GM[" + gm + "]).", false);
+      return false;
+    }
+
+    const usize games = parsed->games.size();
+    this.game = std::makeUnique<Game>(std::move(*parsed));
+    this.path = file;
+    this.settings.folder = platform::ToUtf8(file.parent_path());
+    editor.show(this.game.get());
+    if (games > 1) editor.message(fileName + " holds " + toStringAsStd(games) + " games: this is the first. Saving keeps them all.");
+    return true;
+  }
+
+  bool save(const std::filesystem::path& file)
+  {
+    if (!this.game) return false;
+    this.game->stampFormat();
+    std::String error;
+    if (!platform::WriteText(file, sgf::Write(this.game->file()), &error)) {
+      this.gui.editor().message(error, false);
+      return false;
+    }
+    this.path = file;
+    this.game->markSaved();
+    this.gui.editor().message("Saved " + platform::ToUtf8(file.filename()) + ".");
+    return true;
+  }
+
+  void saveOrAsk()
+  {
+    if (this.path.empty()) this.showFiles(true);
+    else                    this.save(this.path);
+  }
+
+  void showFiles(bool forSaving)
+  {
+    this.saving = forSaving;
+    const std::String suggested = forSaving ? (this.path.empty() ? std::String("game.sgf") : platform::ToUtf8(this.path.filename()))
+                                            : std::String();
+    this.gui.pages().files.start(forSaving ? ui::FilePage::Mode::Save : ui::FilePage::Mode::Open, this.folder(), suggested);
+    this.gui.pages().open(ui::Pages::Page::Files);
+  }
+
+  // The game to AI Sensei for review: its upload page, opened in the web
+  // browser with the game already on it.
+  void sendToAiSensei()
+  {
+    if (!this.game) return;
+    // What saving writes, CA[UTF-8] included, since that is how it's sent.
+    this.game->stampFormat();
+    const std::String sgf = sgf::Write(this.game->file());
+
+    // ai-sensei.com/upload?sgf=... takes the record as pasted text: the upload
+    // dialog opens with it, or after logging in if the browser isn't yet.
+    // Percent-encoded byte by byte, so the UTF-8 of a name stays intact.
+    std::String url = "https://ai-sensei.com/upload?sgf=";
+    static const char HEX[] = "0123456789ABCDEF";
+    for (const u8 c : sgf) {
+      if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+        url << char(c);
+      } else {
+        url << '%';
+        url << HEX[c >> 4];
+        url << HEX[c & 15];
+      }
+    }
+
+    // Windows hands the URL to the browser on its command line, which holds
+    // 32767 characters in all.
+    constexpr usize MAX_URL = 30000;
+    if (url.size() > MAX_URL) {
+      this.gui.editor().message("This game is too long to send this way: save it and upload the file on ai-sensei.com.",
+                                false);
+      return;
+    }
+    std::String error;
+    if (platform::OpenInBrowser(url, &error)) this.gui.editor().message("Opened AI Sensei's upload page in the browser.");
+    else                                      this.gui.editor().message(error, false);
+  }
+
+  // The file's name, or "Untitled" before it has one.
+  std::String name() const { return this.path.empty() ? std::String("Untitled") : platform::ToUtf8(this.path.filename()); }
+
+  std::filesystem::path folder() const
+  {
+    if (!this.path.empty()) return this.path.parent_path();
+    if (!this.settings.folder.empty()) return platform::FromUtf8(this.settings.folder);
+    return platform::DocumentsFolder();
+  }
+
+  // Read before the window opens, which is sized from it.
+  Settings settings = Settings::load();
+  Settings applied  = this.settings;  // what the window was last set to
+  i32      shownScale = 0;             // the interface scale the GUI is drawn at
+
+  // The stones painted and the wood decoded while the window opens, which
+  // takes the graphics driver a good third of a second: begun before it.
+  std::Future<ui::GoSprites::Pixels> pictures = std::async(std::Launch::async, &ui::GoSprites::prepare);
+
+  Window       window{ this.settings };
+  ui::GuiLayer gui{ this.settings, this.pictures };
+  ui::Shortcuts shortcuts;
+
+  // The game shared with other editors, when it is.
+  Sharing sharing;
+  bool    wasJoined = false;  // in a session last frame
+
+  std::UniquePtr<Game>  game;
+  std::filesystem::path  path;  // empty until the game is saved or was opened
+
+  After                 after = After::None;
+  std::filesystem::path afterFile;
+  bool                  saving = false;  // the file browser is up for Save as, not Open
+
+  std::String shownTitle;
+  bool        quitRequested = false;
+};
+
+// raylib has no way to take back a click on the window's close button, so
+// that one call goes to GLFW, which raylib is built on, directly.
+// macro written out at its uses: GLFW_INCLUDE_NONE
+
+// The icon, embedded for the About page (see fastbuild/fbuild.bff).
+namespace ui {
+}  // namespace ui
+
+// Today, as SGF writes dates.
+private std::String Today()
+{
+  const std::Chrono::year_month_day today{ std::floor<std::Days>(std::SystemClock::now()) };
+  char text[16];
+  snprintf(text, sizeof(text), "%04d-%02u-%02u", i32(today.year()), u32(today.month()), u32(today.day()));
+  return text;
+}
+
+  // namespace
+
+// ---------------------------------------------------------------- commands
+
+// ---------------------------------------------------------------- documents
+
+// ---------------------------------------------------------------- the window

@@ -1,0 +1,52 @@
+namespace agui
+{
+  class KeyboardInputBlockerBase
+  {
+  public:
+    KeyboardInputBlockerBase(KeyboardInputBlockType blockType = KeyboardInputBlockType::AlphaNumerical)
+      : blockType(blockType)
+    {}
+    virtual ~KeyboardInputBlockerBase() = default;
+    virtual void activate() = 0;
+    virtual void deactivate() = 0;
+
+    const KeyboardInputBlockType blockType;
+  };
+
+  class KeyboardInputBlockerFactory
+  {
+    static KeyboardInputBlockerFactory* factory;
+  public:
+    virtual ~KeyboardInputBlockerFactory() {}
+
+    virtual KeyboardInputBlockerBase* create(KeyboardInputBlockType) = 0;
+    virtual KeyboardInputBlockerBase* create() = 0;
+
+    static void setFactory(KeyboardInputBlockerFactory* factory)
+    {
+      delete KeyboardInputBlockerFactory::factory;
+      KeyboardInputBlockerFactory::factory = factory;
+    }
+
+    static KeyboardInputBlockerBase* createKeyboardInputBlocker(KeyboardInputBlockType blockType)
+    {
+      if (!KeyboardInputBlockerFactory::factory)
+        return nullptr;
+
+      return KeyboardInputBlockerFactory::factory->create(blockType);
+    }
+
+    static KeyboardInputBlockerBase* createKeyboardInputBlocker()
+    {
+      if (!KeyboardInputBlockerFactory::factory)
+        return nullptr;
+
+      return KeyboardInputBlockerFactory::factory->create();
+    }
+  };
+}
+
+namespace agui
+{
+  KeyboardInputBlockerFactory* KeyboardInputBlockerFactory::factory = nullptr;
+}

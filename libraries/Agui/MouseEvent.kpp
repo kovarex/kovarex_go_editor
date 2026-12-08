@@ -1,0 +1,120 @@
+namespace agui
+{
+  class MouseEvent
+  {
+  public:
+    enum class Type
+    {
+      NONE,
+      MOUSE_DOWN,
+      MOUSE_UP,
+      MOUSE_MOVE,
+      MOUSE_CLICK,
+      MOUSE_DOUBLE_CLICK,
+      MOUSE_WHEEL_UP,
+      MOUSE_WHEEL_DOWN,
+      MOUSE_WHEEL_LEFT,
+      MOUSE_WHEEL_RIGHT,
+      MOUSE_ENTER,
+      MOUSE_LEAVE,
+      MOUSE_HOVER,
+      MOUSE_DRAG,
+      MOUSE_MODAL_DOWN,
+      MOUSE_MODAL_UP
+    };
+
+    MouseEvent() = default;
+    implicit MouseEvent(Widget* source)
+      : source(source)
+    {}
+    MouseEvent(Widget* source, MouseButton mouseButton, Type eventType = Type::MOUSE_CLICK)
+      : button(mouseButton)
+      , eventType(eventType)
+      , source(source)
+    {}
+    MouseEvent(Widget* source, Point  position, MouseButton mouseButton, Type eventType)
+      : position(position)
+      , button(mouseButton)
+      , eventType(eventType)
+      , source(source)
+    {}
+    implicit MouseEvent(Point position) : position(position) {}
+    /** The position must already be relative to the source. */
+    MouseEvent(const Point& position,
+               i32 mouseWheelChange,
+               MouseButton button,
+               Type eventType,
+               f64 timeStamp = 0,
+               bool isAlt = false,
+               bool isControl = false,
+               bool isShift = false,
+               Widget* source = nullptr,
+               Widget* previous = nullptr)
+      : position(position)
+      , mouseWheelChange(mouseWheelChange)
+      , button(button)
+      , eventType(eventType)
+      , timeStamp(timeStamp)
+      , isAlt(isAlt)
+      , isControl(isControl)
+      , isShift(isShift)
+      , source(source)
+      , previous(previous)
+    {}
+
+    Point getPosition() const
+    {
+      return this.position;
+    } // The position of the mouse when the event occurred relative to the widget it came from.
+
+    Point getAbsolutePosition() const { return this.position + this.source->getAbsolutePosition(); }
+
+    i32 getMouseWheelChange() const
+    {
+      return this.mouseWheelChange;
+    } // The vertical mouse wheel change (Delta Z). It can be negative.
+
+    MouseButton getButton() const { return this.button; } // The mouse button that was pressed down, or released.
+    Type getEvent() const { return this.eventType; }
+
+    f64 getTimeStamp() const
+    {
+      return this.timeStamp;
+    } // How much time the application had been running when the event occurred.
+
+    bool alt() const { return this.isAlt; } // If alt was pressed when the event occurred.
+    bool control() const { return this.isControl; } // If control was pressed when the event occurred.
+    bool shift() const { return this.isShift; } // If shift was pressed when the event occurred. */
+    Widget* getSourceWidget() const { return this.source; }
+
+    MouseEvent copyWithNewSource(Widget* newSource) const
+    {
+      MouseEvent result(this);
+      if (newSource)
+        result.position = this.position + this.source->getAbsolutePosition() - newSource->getAbsolutePosition();
+      result.source = newSource;
+      return result;
+    }
+
+    MouseEvent copyWithNewType(Type newType) const
+    {
+      MouseEvent result(this);
+      result.eventType = newType;
+      return result;
+    }
+
+  private:
+    Point position;
+    i32 mouseWheelChange = 0;
+    MouseButton button = MouseButton::NONE;
+    Type eventType = Type::NONE;
+    f64 timeStamp = 0;
+
+    bool isAlt = false;
+    bool isControl = false;
+    bool isShift = false;
+    Widget* source = nullptr;
+  public:
+    Widget* previous = nullptr;
+  };
+}

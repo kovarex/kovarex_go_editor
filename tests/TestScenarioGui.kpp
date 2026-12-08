@@ -1,0 +1,137 @@
+// The editor, running, for a test to play: as Factorio's TestScenarioGui is
+// the game with a player in it. Each one starts from nothing -- settings of
+// its own, written fresh, and an empty folder for files (folder()) -- and
+// opens the window, so what a test does can't leak into the next one.
+//
+//   TestScenarioGui scenario;
+//   scenario.clickSelectText("New");
+//   scenario.clickSelectText("Start", scenario.pages().newGame.root());
+//   scenario.clickPoint(3, 3);
+//   CHECK(scenario.stone(3, 3) == Stone::Black);
+
+test class TestScenarioGui : public GuiControl
+{
+public:
+  // Opens `files` as if given on the command line, like a .sgf double-clicked.
+  TestScenarioGui(const std::Vector<std::filesystem::path>& files = {})
+  {
+    std::filesystem::remove_all(This::folder());
+    std::filesystem::create_directories(This::folder());
+
+    // What the App reads when it starts. The window fits on any screen the tests
+    // run on, the interface is at 100% whatever its size, nothing waits for the
+    // monitor, and no tooltip comes up over what is clicked next.
+    Settings settings;
+    settings.graphics.vsync          = false;
+    settings.graphics.automaticScale = false;
+    settings.graphics.interfaceScale = 100;
+    settings.graphics.tooltipDelay   = Settings::Graphics::TOOLTIPS_NEVER;
+    settings.window.width            = 1280;
+    settings.window.height           = 800;
+    settings.folder                  = This::folder().string();
+    settings.save();
+
+    input::Simulate(&this.input);
+    this.application = std::makeUnique<App>(files);
+    // The first frames lay everything out.
+    this.updateMe(2);
+  }
+
+  ~TestScenarioGui() override
+  {
+    this.application.reset();
+    input::Simulate(nullptr);
+  }
+
+  void  updateMe(u32 count = 1) override
+  {
+    for (u32 i = 0; i < count; ++i)
+      this.application->frame();
+  }
+
+  f32 viewScale() override { return this.app().interface().viewScale(); }
+  App&        app() { return *this.application; }
+
+  Game&       game()
+  {
+    Game* game = this.app().currentGame();
+    if (!game)
+      throw std::RuntimeError("There is no game");
+    return *game;
+  }
+
+  ui::Pages&  pages() { return this.app().interface().pages(); }
+  bool        pageOpen(ui::Pages::Page page) { return this.pages().current() == page; }
+
+  // The board's point at (x, y), (0, 0) the top left one; and a click on it.
+  ui::PointWidget* point(i32 x, i32 y, [[maybe_unused]] std::CallerLocation location = caller)
+  {
+    // The board builds its points row by row, in one parent: the Gui gives
+    // them back in that order.
+    std::Vector<ui::PointWidget*> points;
+    this.findWidget<ui::PointWidget>([&points](ui::PointWidget* point) { points.push_back(point); return false; });
+    const Game& game = this.game();
+    if (x < 0 || y < 0 || x >= game.width() || y >= game.height() || points.size() != usize(game.width() * game.height()))
+    {
+      fail(std::toString("No point ", x, ", ", y, " on a ", game.width(), "x", game.height(), " board of ", usize(points.size()), " points").c_str());
+      return nullptr;
+    }
+    return points[usize(y) * usize(game.width()) + usize(x)];
+  }
+
+  void             clickPoint(i32 x, i32 y, Modifiers modifiers = NoModifiers,
+                              std::CallerLocation location = caller)
+  {
+    this.click(this.point(x, y, location), agui::MouseButton::LEFT, modifiers, location);
+  }
+
+  Stone            stone(i32 x, i32 y) { return this.game().position().at(Point{ x, y }); }
+
+  // The text field in `parent` on the row named `name`, as Form.hpp's
+  // namedRow() lays them out: "Black" on the New game page, say.
+  agui::TextField* field(agui::Widget& parent, const std::String& name,
+                         std::CallerLocation location = caller)
+  {
+    agui::Label* label = this.getWidget<agui::Label>(parent, [&name](agui::Label* label) { return label->getText() == name; }, location);
+    if (!label || !label->getParent())
+      return nullptr;
+    return this.getWidget<agui::TextField>(*label->getParent(), nullptr, location);
+  }
+
+  // Clicks into it, takes out what is there and types `text`.
+  void fillField(agui::Widget& parent, const std::String& name, const std::String& text,
+                 std::CallerLocation location = caller)
+  {
+    agui::TextField* field = this.field(parent, name, location);
+    if (!field)
+      return;
+    this.click(field, agui::MouseButton::LEFT, NoModifiers, location);
+    this.pressSelectAll();
+    this.press(KEY_BACKSPACE);
+    this.write(text);
+  }
+
+  // Where the scenario keeps its files, emptied when it starts.
+  static std::filesystem::path folder() { return std::filesystem::temp_directory_path() / "kovarex_go_editor_tests" / "files"; }
+  // Whether the status line, or anything else on screen, says `text`.
+  bool shows(const std::String& text) { return this.findWidgetWithText(text) != nullptr; }
+
+private:
+  std::UniquePtr<App> application;
+};
+
+// A file as the editor wrote it.
+
+std::String ReadFile(const std::filesystem::path& file)
+{
+  std::InFileStream in(file, ios::binary);
+  std::StringStream text;
+  text << in.rdbuf();
+  return text.str();
+}
+
+void WriteFile(const std::filesystem::path& file, const std::String& text)
+{
+  std::OutFileStream out(file, ios::binary);
+  out << text;
+}

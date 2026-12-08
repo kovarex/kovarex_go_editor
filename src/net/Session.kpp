@@ -1,0 +1,328 @@
+// This editor's part in a shared session: hosting one -- listening for others
+// and running the hub, with this editor as one of its members -- or joining
+// one, hosted by another editor or on the relay.
+//
+// Either way it looks the same from outside: the editor says what it did
+// (sendState, sendNavigate, sendStroke) and, each frame, takes what happened
+// (takeEvents) -- the hub's order of everyone's edits, its own included.
+
+namespace net {
+class Session {
+public:
+  // Hosts a session on `port`. Null with the reason in `error` if the port
+  // can't be had.
+  static std::UniquePtr<Session> host(i32 port, std::String name, std::String identity, std::String* error)
+  {
+    std::UniquePtr<Listener> listener = Listener::open(port, error);
+    if (!listener) return nullptr;
+    std::UniquePtr<Session> session(new Session());
+    session->listener   = std::move(listener);
+    session->listenPort = port;
+    session->hub        = std::makeUnique<Hub>("");
+    Session* self       = session.get();
+    session->selfId     = session->hub->addLocal(std::move(name), std::move(identity),
+                                                 [self](std::StringView message) { self->handle(message); });
+    return session;
+  }
+
+  // Joins the session at `address`: "host" or "host:port" for one hosted
+  // directly, or a ws:// address for the relay, with the room's code. What
+  // becomes of it arrives as events.
+  static std::UniquePtr<Session> join(const std::String& address, const std::String& room, std::String name,
+                                       std::String identity)
+  {
+    std::UniquePtr<Session> session(new Session());
+    i32 port = 0;
+    if (!ParseAddress(address, session->joinHost, port, session->joinPath)) {
+      session->end("That isn't an address: " + address);
+      return session;
+    }
+    session->joinRoom     = room;
+    session->joinName     = std::move(name);
+    session->joinIdentity = std::move(identity);
+    session->connecting = std::makeShared<Connecting>();
+    std::Thread([pending = session->connecting, host = session->joinHost, port] {
+      std::String             error;
+      std::UniquePtr<Socket> socket = Socket::connect(host, port, &error);
+      std::LockGuard         guard(pending->lock);
+      pending->socket = std::move(socket);
+      pending->error  = error;
+      pending->done   = true;
+    }).detach();
+    return session;
+  }
+
+  ~Session()
+  {
+    if (this.connection) this.connection->close();
+  }
+
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
+
+  struct Event {
+    enum class Kind {
+      Joined,        // in, as `self()`; `state`, if set, is the game as it is
+      State,         // the game and the position, as `author` left them
+      Navigate,      // the position only
+      Stroke,        // `author` drew
+      Participants,  // who is here changed
+      Pair,          // `author` gave this editor a room key for the two of them: `message`
+      Moved,         // the relay says: the other of this pair room's pair is elsewhere; join again
+      Ended,         // the session is over; `message` says why
+    };
+
+    Kind                     kind = Kind::Ended;
+    u32                 author = 0;
+    std::Optional<GameState> state;
+    std::Vector<i32>         path;
+    StrokePart               stroke;
+    std::String              message;
+  };
+
+  // Moves messages along. Once a frame.
+  void update()
+  {
+    if (this.ended) return;
+
+    if (this.hub) {
+      // Newcomers: their Hello says who they are and which version they speak.
+      while (std::UniquePtr<Socket> socket = this.listener->accept()) {
+        this.arriving.push_back(net::Session::Arrival{ WebSocket::server(std::move(socket)) });
+      }
+      for (usize i = 0; i < this.arriving.size();) {
+        Arrival&                 a = this.arriving[i];
+        std::Vector<std::String> messages;
+        const bool               alive = a.connection->poll(messages);
+        bool                     done  = !alive;
+        for (const std::String& message : messages) {
+          Reader in(message);
+          if (in.type() != Type::Hello) continue;
+          const u32    version = in.u32();
+          const std::String who     = in.str();
+          in.str();  // the room: there is only this one
+          const std::String identity = in.str();
+          if (version != PROTOCOL_VERSION) {
+            a.connection->send(Writer(Type::Refused).str("This session is run by another version of the editor.").bytes());
+            a.connection->close();
+          } else {
+            this.hub->admit(std::move(a.connection), who, identity);
+          }
+          done = true;
+          break;
+        }
+        if (done) this.arriving.erase(this.arriving.begin() + i64(i));
+        else      ++i;
+      }
+      this.hub->poll();
+      return;
+    }
+
+    if (this.connecting) {
+      // What the thread came to, taken under its lock -- and the shared state
+      // let go of only once the lock is, since that may be the last of it.
+      std::UniquePtr<Socket> socket;
+      std::String             error;
+      {
+        std::LockGuard guard(this.connecting->lock);
+        if (!this.connecting->done) return;
+        socket = std::move(this.connecting->socket);
+        error  = this.connecting->error;
+      }
+      this.connecting.reset();
+      if (!socket) {
+        this.end(error);
+        return;
+      }
+      this.connection = WebSocket::client(std::move(socket), this.joinHost, this.joinPath);
+      this.connection->send(
+        Writer(Type::Hello).u32(PROTOCOL_VERSION).str(this.joinName).str(this.joinRoom).str(this.joinIdentity).bytes());
+    }
+    if (this.connection) {
+      std::Vector<std::String> messages;
+      const bool               alive = this.connection->poll(messages);
+      for (const std::String& message : messages) this.handle(message);
+      if (!alive && !this.ended) {
+        this.end(this.selfId ? "The session ended: the other side went away."
+                             : this.connection->error().empty() ? "Couldn't join the session."
+                                                                : this.connection->error());
+      }
+    }
+  }
+
+  // What happened since the last call, oldest first.
+  std::Vector<Event> takeEvents()
+  {
+    std::Vector<Event> taken;
+    taken.swap(this.events);
+    return taken;
+  }
+
+  void sendState(const GameState& state) { this.send(Writer(Type::State).state(state).bytes()); }
+  void sendNavigate(const std::Vector<i32>& path) { this.send(Writer(Type::Navigate).path(path).bytes()); }
+
+  void sendStroke(const StrokePart& stroke)
+  {
+    Writer w(Type::Stroke);
+    w.u32(stroke.stroke).u8(stroke.finished ? 1 : 0).u32(u32(stroke.points.size()));
+    for (const auto& [x, y] : stroke.points) w.f32(x).f32(y);
+    this.send(w.bytes());
+  }
+
+  // To participant `to` only: a room key for the two of them.
+  void sendPair(u32 to, const std::String& key) { this.send(Writer(Type::Pair).u32(to).str(key).bytes()); }
+
+  // To the relay: the pair keys whose other halves may come to where this
+  // editor is.
+  void sendReachable(const std::Vector<std::String>& keys)
+  {
+    Writer w(Type::Reachable);
+    w.u32(u32(keys.size()));
+    for (const std::String& key : keys) w.str(key);
+    this.send(w.bytes());
+  }
+
+  bool     isHost() const { return this.hub != nullptr; }
+  bool     isJoined() const { return this.selfId != 0; }
+  u32 self() const { return this.selfId; }
+  const std::Vector<Participant>& participants() const { return this.people; }
+  // The room's code, on the relay.
+  const std::String& room() const { return this.roomCode; }
+  i32 port() const { return this.listenPort; }
+
+private:
+  Session() = default;
+
+  void handle(std::StringView message)
+  {
+    Reader in(message);
+    Event  e;
+    switch (in.type()) {
+    case Type::Welcome: {
+      this.selfId   = in.u32();
+      this.roomCode = in.str();
+      this.people.clear();
+      const u32 n = in.u32();
+      for (u32 i = 0; i < n && in.ok(); ++i) this.people.push_back(in.participant());
+      if (in.u8()) e.state = in.state();
+      e.kind = Event::Kind::Joined;
+    }
+    case Type::Participants: {
+      this.people.clear();
+      const u32 n = in.u32();
+      for (u32 i = 0; i < n && in.ok(); ++i) this.people.push_back(in.participant());
+      e.kind = Event::Kind::Participants;
+    }
+    case Type::State:
+      e.kind   = Event::Kind::State;
+      e.author = in.u32();
+      e.state  = in.state();
+    case Type::Navigate:
+      e.kind   = Event::Kind::Navigate;
+      e.author = in.u32();
+      e.path   = in.path();
+    case Type::Stroke: {
+      e.kind          = Event::Kind::Stroke;
+      e.author        = in.u32();
+      e.stroke.stroke = in.u32();
+      e.stroke.finished = in.u8() != 0;
+      const u32 n = in.u32();
+      for (u32 i = 0; i < n && in.ok(); ++i) {
+        const f32 x = in.f32();
+        e.stroke.points.emplace_back(x, in.f32());
+      }
+    }
+    case Type::Pair:
+      e.kind    = Event::Kind::Pair;
+      e.author  = in.u32();
+      e.message = in.str();
+    case Type::Moved:
+      e.kind = Event::Kind::Moved;
+    case Type::Refused:
+      this.end(in.str());
+      return;
+    default:
+      return;
+    }
+    if (in.ok()) this.events.push_back(std::move(e));
+  }
+
+  void send(std::String message)
+  {
+    if (this.hub)             this.hub->say(this.selfId, message);
+    else if (this.connection) this.connection->send(message);
+  }
+
+  void end(std::String why)
+  {
+    if (this.ended) return;
+    this.ended = true;
+    Event e;
+    e.kind    = Event::Kind::Ended;
+    e.message = std::move(why);
+    this.events.push_back(std::move(e));
+  }
+
+  // Hosting.
+  std::UniquePtr<Listener> listener;
+  std::UniquePtr<Hub>      hub;
+
+  struct Arrival {
+    std::UniquePtr<WebSocket> connection;
+  };
+
+  std::Vector<Arrival> arriving;  // connected, their Hello not yet read
+  i32                  listenPort = 0;
+
+  // Joining.
+  struct Connecting;
+  std::SharedPtr<Connecting> connecting;  // shared with the thread doing it
+  std::UniquePtr<WebSocket>  connection;
+  std::String                 joinHost, joinPath, joinRoom, joinName, joinIdentity;
+
+  u32                 selfId = 0;
+  std::String              roomCode;
+  std::Vector<Participant> people;
+  std::Vector<Event>       events;
+  bool                     ended = false;
+};
+}  // namespace net
+
+namespace net {
+// A connection being made on a thread of its own: what it came to, handed
+// over under the lock. Shared, so a session given up on can go while the
+// thread is still waiting on a slow address.
+struct Session::Connecting {
+  std::Mutex              lock;
+  bool                    done = false;
+  std::UniquePtr<Socket> socket;
+  std::String             error;
+};
+
+}  // namespace net
+// "host", "host:port", "[v6]:port", or "ws://host[:port]/path".
+private bool ParseAddress(std::String address, std::String& host, i32& port, std::String& path)
+{
+  path = "/";
+  port = net::DEFAULT_PORT;
+  if (address.starts_with("ws://")) {
+    address = address.substr(5);
+    port    = 80;
+    if (const usize slash = address.find('/'); slash != std::String::npos) {
+      path    = address.substr(slash);
+      address = address.substr(0, slash);
+    }
+  }
+  if (address.starts_with("[")) {  // an IPv6 address, bracketed so its colons aren't a port
+    const usize close = address.find(']');
+    if (close == std::String::npos) return false;
+    host = address.substr(1, close - 1);
+    if (close + 1 < address.size() && address[close + 1] == ':') port = atoi(address.c_str() + close + 2);
+  } else if (const usize colon = address.rfind(':'); colon != std::String::npos && address.find(':') == colon) {
+    host = address.substr(0, colon);
+    port = atoi(address.c_str() + colon + 1);
+  } else {
+    host = address;
+  }
+  return !host.empty() && port > 0 && port < 65536;
+}

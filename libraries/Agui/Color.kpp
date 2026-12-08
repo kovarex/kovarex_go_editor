@@ -1,0 +1,103 @@
+namespace agui
+{
+  /** Uses floating point precision. */
+  class Color
+  {
+    void verifyColorBounds()
+    {
+      if (this.r > 1.0f)
+        this.r = 1.0f;
+      if (this.r < 0.0f)
+        this.r = 0.0f;
+
+      if (this.g > 1.0f)
+        this.g = 1.0f;
+      if (this.g < 0.0f)
+        this.g = 0.0f;
+
+      if (this.b > 1.0f)
+        this.b = 1.0f;
+      if (this.b < 0.0f)
+        this.b = 0.0f;
+
+      if (this.a > 1.0f)
+        this.a = 1.0f;
+      if (this.a < 0.0f)
+        this.a = 0.0f;
+    } // Ensures that colors are in the correct range.
+
+  public:
+    static bool isAlphaPremultiplied()
+    {
+      return Color::premultiplyAlpha;
+    } // If the RGB components of the color should be multiplied by the A component.
+
+    static void setPremultiplyAlpha(bool premultiply)
+    {
+      Color::premultiplyAlpha = premultiply;
+    } // Sets if the RGB components of the color should be multiplied by the A component.
+
+    Color(f32 r, f32 g, f32 b, f32 a)
+    {
+      if (Color::premultiplyAlpha)
+      {
+        this.r = r * a;
+        this.g = g * a;
+        this.b = b * a;
+        this.a = a;
+      }
+      else
+      {
+        this.r = r;
+        this.g = g;
+        this.b = b;
+        this.a = a;
+      }
+      this.verifyColorBounds();
+    } // Construct a color using, Red, Green, Blue, Alpha values ranging from 0.0 to 1.0
+
+    Color(f32 r, f32 g, f32 b)
+    {
+      this = Color(r, g, b, 1.0f);
+    } // Construct a color using, Red, Green, Blue values ranging from 0.0 to 1.0.
+
+    Color() = default;
+    f32 getR() const { return this.r; }
+    f32 getG() const { return this.g; }
+    f32 getB() const { return this.b; }
+    f32 getA() const { return this.a; }
+    void setR(f32 r) { this.r = r; this.verifyColorBounds(); }
+    void setG(f32 g) { this.g = g; this.verifyColorBounds(); }
+    void setB(f32 b) { this.b = b; this.verifyColorBounds(); }
+    void setA(f32 a) { this.a = a; this.verifyColorBounds(); }
+
+    std::String str() const
+    {
+      if (this.a != 1)
+        return std::toString("{", std::significant(this.r, 6), ", ", std::significant(this.g, 6), ", ", std::significant(this.b, 6), ", ", std::significant(this.a, 6), "}");
+      return std::toString("{", std::significant(this.r, 6), ", ", std::significant(this.g, 6), ", ", std::significant(this.b, 6), "}");
+    }
+
+    bool operator==(const Color&) const = default;
+
+    Color operator*(const Color& other) const
+    {
+      return Color(this.r * other.r,
+                   this.g * other.g,
+                   this.b * other.b,
+                   this.a * other.a);
+    }
+
+  private:
+    static bool premultiplyAlpha;
+    f32 r = 0;
+    f32 g = 0;
+    f32 b = 0;
+    f32 a = 0;
+  };
+}
+
+namespace agui
+{
+  bool Color::premultiplyAlpha = false;
+}

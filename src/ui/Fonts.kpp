@@ -1,0 +1,127 @@
+// The game's typeface, shared by the HUD and the Agui widgets.
+//
+// Titillium Web, the face Factorio's GUI is set in, in its three weights. The
+// .ttf files are compiled into the exe (see fastbuild/fbuild.bff; the licence
+// is resources/fonts/OFL.txt) and rasterised once per pixel size, so text is
+// crisp at every size instead of scaled up from one.
+
+namespace ui {
+enum class Weight { Regular, SemiBold, Bold };
+
+// raylib sizes a font by its whole line, ascender to descender; style.lua's
+// font sizes are the em, which for Titillium is a good deal less. The line a
+// style.lua font of `size` needs.
+
+// The font rasterised at `px` pixels tall. Loaded on first use; needs the window.
+
+// Extra px between characters at `px`: none, the face's own spacing is right.
+
+// Drop-in replacements for raylib's DrawText / MeasureText.
+
+// Frees every size loaded so far. Call before CloseWindow().
+}  // namespace ui
+
+namespace ui {
+// The .ttf files, embedded by tools/Embed.cpp at build time.
+
+}  // namespace ui
+// Titillium Web's hhea ascender + descender (1133 + 388) over its em (1000).
+private constexpr f32 LINE_PER_EM = 1.521f;
+
+// The .ttf of a weight.
+private std::Pair<const u8*, usize> Ttf(ui::Weight weight)
+{
+  switch (weight) {
+  case ui::Weight::Bold:     return { FONT_BOLD_TTF, FONT_BOLD_TTF_SIZE };
+  case ui::Weight::SemiBold: return { FONT_SEMIBOLD_TTF, FONT_SEMIBOLD_TTF_SIZE };
+  default:               return { FONT_REGULAR_TTF, FONT_REGULAR_TTF_SIZE };
+  }
+}
+
+// What text in a game record is written in: names, places and comments in
+// the languages that use the Latin script ("žluťoučký koníček"), and the
+// punctuation, dashes, quotes and currency signs typed with them.
+private constexpr std::Pair<i32, i32> WANTED[] = {
+  { 0x0020, 0x007E },  // ASCII
+  { 0x00A0, 0x024F },  // Latin-1 Supplement, Latin Extended-A and -B
+  { 0x02C6, 0x02DD },  // spacing accents
+  { 0x0370, 0x03FF },  // Greek
+  { 0x0400, 0x04FF },  // Cyrillic
+  { 0x1E00, 0x1EFF },  // Latin Extended Additional (Vietnamese)
+  { 0x2010, 0x205E },  // dashes, quotes, bullets, ellipsis, primes
+  { 0x20A0, 0x20BF },  // currency signs
+  { 0x2100, 0x215F },  // letterlike symbols and fractions
+  { 0x2190, 0x21FF },  // arrows
+  { 0x2200, 0x22FF },  // mathematical operators
+};
+
+// The codepoints of WANTED the weight's .ttf really has. Asking raylib for
+// one it hasn't gives an empty glyph, drawn as nothing; left out, raylib
+// draws its '?' instead. And raylib finds a character by walking the whole
+// list, so it is best kept to what is there.
+private const std::Vector<i32>& Codepoints(ui::Weight weight)
+{
+  static std::Vector<i32> have[3];
+  std::Vector<i32>& list = have[i32(weight)];
+  if (!list.empty()) return list;
+
+  std::Vector<i32> wanted;
+  for (const auto& [from, to] : WANTED)
+    for (i32 c = from; c <= to; ++c) wanted.push_back(c);
+  const auto [data, size] = Ttf(weight);
+  const i32  count  = i32(wanted.size());
+  GlyphInfo* glyphs = LoadFontData(data, i32(size), 16, wanted.data(), count, FONT_DEFAULT);
+  if (!glyphs) {
+    for (i32 c = 0x20; c <= 0x7E; ++c) list.push_back(c);
+    return list;
+  }
+  // A glyph with no picture is one the font lacks, or a space; of those only
+  // the plain space is kept, the rest would draw as nothing either way.
+  for (i32 i = 0; i < count; ++i)
+    if (glyphs[i].image.data || glyphs[i].value == ' ') list.push_back(glyphs[i].value);
+  UnloadFontData(glyphs, count);
+  TraceLog(LOG_INFO, "FONT: %d of %d wanted glyphs in weight %d", i32(list.size()), count, i32(weight));
+  return list;
+}
+
+// Keyed by px * 4 + weight.
+private std::HashMap<i32, ::Font>& Cache()
+{
+  static std::HashMap<i32, ::Font> fonts;
+  return fonts;
+}
+namespace ui {
+
+i32 LineHeight(i32 size) { return i32(std::lround(f32(size) * LINE_PER_EM)); }
+
+const ::Font& FontAt(i32 px, Weight weight = Weight::Regular)
+{
+  auto& fonts = Cache();
+  const i32 key = px * 4 + i32(weight);
+  if (auto it = fonts.find(key); it != fonts.end()) return it->second;
+
+  const auto [data, size] = Ttf(weight);
+  std::Vector<i32> codepoints = Codepoints(weight);  // raylib wants them non-const
+  ::Font font = LoadFontFromMemory(".ttf", data, i32(size), px, codepoints.data(), i32(codepoints.size()));
+  if (font.texture.id == 0) font = GetFontDefault();
+  else SetTextureFilter(font.texture, TEXTURE_FILTER_BILINEAR);
+  return fonts.emplace(key, font).first->second;
+}
+
+f32 FontSpacing(i32) { return 0.0f; }
+
+void Text(const char* text, i32 x, i32 y, i32 px, ::Color color)
+{
+  DrawTextEx(FontAt(px), text, Vector2{ f32(x), f32(y) }, f32(px), FontSpacing(px), color);
+}
+
+i32 TextWidth(const char* text, i32 px) { return i32(std::ceil(MeasureTextEx(FontAt(px), text, f32(px), FontSpacing(px)).x)); }
+
+void UnloadFonts()
+{
+  const ::Font fallback = GetFontDefault();
+  for (auto& [key, font] : Cache())
+    if (font.texture.id != fallback.texture.id) UnloadFont(font);
+  Cache().clear();
+}
+}  // namespace ui

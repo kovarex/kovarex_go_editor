@@ -1,0 +1,235 @@
+// The file browser, for Open and Save as: a folder's sub-folders and .sgf
+// files in a list, the drives to jump between, and a name to type. Built from
+// Agui widgets like every other page, rather than Windows' own dialog.
+//
+// Double-click a folder to go in, a file to open it; ".." goes up. A full
+// path typed into the name box works too.
+
+  // namespace agui
+
+namespace ui {
+class FilePage : public agui::GenericTargetable {
+public:
+  enum class Mode { Open, Save };
+
+  FilePage(Theme& theme, std::Function<void(const std::filesystem::path&)> onChosen, std::Function<void()> onBack)
+      : theme(theme)
+      , window(agui::GuiDirection::Vertical, "Open")
+      , onChosen(std::move(onChosen))
+  {
+    this.window.setDragTarget(&this.window);
+
+    agui::VerticalFlow& content = column();
+
+    agui::HorizontalFlow& top = row(8);
+    this.drive = &make<agui::DropDown>();
+    this.drive->style.setMinimalWidth(80);
+    this.drive->style.setMaximalWidth(80);
+    this.drive->onItemSelect(&this, [&this](i32 i) {
+      if (i >= 0 && usize(i) < this.drives.size()) this.enter(this.drives[usize(i)]);
+    });
+    top << this.drive;
+    top << agui::button("Up", &this.window, [&this] {
+      if (this.current.has_parent_path() && this.current.parent_path() != this.current) this.enter(this.current.parent_path());
+    }, &theme.smallButton);
+    this.where = &agui::label("", &theme.dimLabel);
+    top << *this.where;
+    content << top;
+
+    this.list = &make<agui::ListBox>();
+    this.list->style.setMinimalWidth(LIST_W);
+    this.list->style.setMaximalWidth(LIST_W);
+    this.list->style.setMinimalHeight(LIST_H);
+    this.list->style.setMaximalHeight(LIST_H);
+    this.list->onItemSelect(&this, [&this](i32 i) { this.picked(i); });
+    this.list->onItemDoubleClick(&this, [&this](i32 i) { this.opened(i); });
+    content << *this.list;
+
+    this.name = &make<agui::TextField>();
+    this.name->style.setMinimalWidth(LIST_W - 160);
+    this.name->style.setMaximalWidth(LIST_W - 160);
+    this.name->onConfirm(&this, [&this] { this.confirm(); });
+    content << namedRow("File name", *this.name, 150);
+
+    this.problem = &agui::label("", &theme.badLabel);
+    content << *this.problem;
+
+    agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.insideShallowFrameWithPadding);
+    panel << content;
+    this.window << panel;
+
+    agui::HorizontalFlow& footer = row(8);
+    footer.style.setTopPadding(8);
+    footer.style.setHorizontallyStretchable(true);
+    footer << agui::button("Back", &this.window, std::move(onBack), &theme.backButton);
+    footer << dragHandle(&theme.draggableSpace, &this.window);
+    this.confirmButton = &footerButton("Open", &this.window, [&this] { this.confirm(); }, &theme.forwardButton, 160);
+    footer << *this.confirmButton;
+    this.window << footer;
+  }
+
+  agui::Window& root() { return this.window; }
+
+  // Opens in `folder`, with `name` in the name box.
+  void start(Mode newMode, const std::filesystem::path& folder, const std::String& fileName)
+  {
+    this.mode = newMode;
+    this.window.title.setText(std::String(newMode == Mode::Open ? "Open" : "Save as"));
+    this.confirmButton->setText(std::String(newMode == Mode::Open ? "Open" : "Save"));
+    this.name->setText(fileName);
+    this.problem->setText(std::String());
+
+    this.drives = platform::Drives();
+    this.drive->clearItems();
+    for (const std::filesystem::path& d : this.drives) this.drive->addItem(platform::ToUtf8(d));
+
+    std::ErrorCode error;
+    this.enter(std::filesystem::is_directory(folder, error) ? folder : platform::DocumentsFolder());
+  }
+
+  // Where the browser is now, to start from there next time.
+  const std::filesystem::path& folder() const { return this.current; }
+
+private:
+  struct Entry {
+    std::filesystem::path path;
+    bool                  folder;
+  };
+
+  void enter(const std::filesystem::path& folder)
+  {
+    std::ErrorCode error;
+    std::Vector<Entry> found;
+    for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, error), end;
+         !error && it != end; it.increment(error)) {
+      std::ErrorCode ignored;
+      const bool isFolder = it->is_directory(ignored);
+      if (isFolder || IsSgf(it->path())) found.push_back(ui::FilePage::Entry{ it->path(), isFolder });
+    }
+    if (error) {
+      this.problem->setText("Can't look in " + platform::ToUtf8(folder) + ".");
+      return;
+    }
+
+    // Folders first, then files, each in name order.
+    std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) {
+      if (a.folder != b.folder) return a.folder;
+      return Before(a.path, b.path);
+    });
+
+    this.current = folder;
+    this.entries.clear();
+    if (folder.has_parent_path() && folder.parent_path() != folder) this.entries.push_back(ui::FilePage::Entry{ folder.parent_path(), true });
+    for (Entry& e : found) this.entries.push_back(std::move(e));
+
+    this.list->clearItems();
+    for (usize i = 0; i < this.entries.size(); ++i) {
+      const Entry& e = this.entries[i];
+      const bool   up = i == 0 && e.path == folder.parent_path();
+      this.list->addItem(up ? std::String("..") : e.folder ? "[" + platform::ToUtf8(e.path.filename()) + "]"
+                                                           : platform::ToUtf8(e.path.filename()));
+    }
+    this.where->setText(platform::ToUtf8(folder));
+    this.problem->setText(std::String());
+
+    // The drive the folder is on: the longest of them it is inside -- on Linux,
+    // where they are / and the home folder, that is home for anything in it.
+    // Windows ignores case in paths, so that is compared ignoring it too.
+    const auto fold = [](std::WString text) {
+      if constexpr (config::platform == Platform::Windows)
+      {
+        for (wchar_t& c : text) c = wchar_t(towlower(c));
+      }
+      return text;
+    };
+    const std::WString here = fold(folder.wstring());
+    usize best = 0;
+    for (usize i = 0; i < this.drives.size(); ++i) {
+      const std::WString prefix = fold(this.drives[i].wstring());
+      if (here.starts_with(prefix) && prefix.size() > best) {
+        best = prefix.size();
+        this.drive->setSelectedIndex(i32(i));
+      }
+    }
+  }
+
+  void picked(i32 index)
+  {
+    if (index < 0 || usize(index) >= this.entries.size()) return;
+    const Entry& e = this.entries[usize(index)];
+    if (!e.folder) this.name->setText(platform::ToUtf8(e.path.filename()));
+  }
+
+  void opened(i32 index)
+  {
+    if (index < 0 || usize(index) >= this.entries.size()) return;
+    const Entry e = this.entries[usize(index)];
+    if (e.folder) this.enter(e.path);
+    else          this.onChosen(e.path);
+  }
+
+  void confirm()
+  {
+    const std::String typed = this.name->getText();
+    if (typed.empty()) {
+      this.problem->setText(std::String(this.mode == Mode::Open ? "Pick a file to open." : "Type a name to save as."));
+      return;
+    }
+
+    std::filesystem::path path = platform::FromUtf8(typed);
+    if (path.is_relative()) path = this.current / path;
+
+    std::ErrorCode error;
+    if (std::filesystem::is_directory(path, error)) {
+      this.enter(path);
+      this.name->setText(std::String());
+      return;
+    }
+
+    if (this.mode == Mode::Open) {
+      if (!std::filesystem::exists(path, error)) {
+        this.problem->setText("There is no " + platform::ToUtf8(path.filename()) + " here.");
+        return;
+      }
+    } else if (!IsSgf(path)) {
+      path += L".sgf";
+    }
+    this.onChosen(path);
+  }
+
+  Theme&       theme;
+  agui::Window window;
+  std::Function<void(const std::filesystem::path&)> onChosen;
+
+  Mode                  mode = Mode::Open;
+  std::filesystem::path current;
+  std::Vector<Entry>    entries;
+  std::Vector<std::filesystem::path> drives;
+
+  agui::Label*     where   = nullptr;
+  agui::DropDown*  drive   = nullptr;
+  agui::ListBox*   list    = nullptr;
+  agui::TextField* name    = nullptr;
+  agui::Button*    confirmButton = nullptr;
+  agui::Label*     problem = nullptr;
+};
+}  // namespace ui
+
+private constexpr i32 LIST_W = 560;
+private constexpr i32 LIST_H = 340;
+
+private bool IsSgf(const std::filesystem::path& path)
+{
+  std::WString ext = path.extension().wstring();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+  return ext == L".sgf";
+}
+
+// Case doesn't matter to Windows, so it doesn't to the order either.
+private bool Before(const std::filesystem::path& a, const std::filesystem::path& b)
+{
+  std::WString x = a.filename().wstring(), y = b.filename().wstring();
+  std::transform(x.begin(), x.end(), x.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+  std::transform(y.begin(), y.end(), y.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+  return x < y;
+}

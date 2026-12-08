@@ -1,0 +1,1578 @@
+namespace agui
+{
+  /** Multi line TextBox.
+   *
+   * Its text can be highlighted (selected), it can be word wrapped or only parse new line characters,
+   * and its text can be aligned LEFT, CENTER or RIGHT. */
+  class TextBox
+    : public Widget
+    , public BlinkingEvent
+  {
+  public:
+    implicit TextBox(const TextBoxStyle* parentStyle = &TextBox::defaultStyle)
+      : style(&this, parentStyle)
+      , resizableText(this.style.getFont(), this.style.getRichTextSettings())
+    {
+      this.applySizeRestrictionsInternal(this.style);
+
+      this.addPrivateChild(&this.hScrollBar);
+      this.addPrivateChild(&this.vScrollBar);
+
+      this.hScrollBar.onSliderMove(&this, [&this]() { this.caretPixelPositionCache.reset(); });
+      this.vScrollBar.onSliderMove(&this, [&this]()
+      {
+        this.caretPixelPositionCache.reset();
+        this.selectionRectanglesCache.reset();
+        this.rememberedVerticalPosition = this.vScrollBar.getValue();
+      });
+
+      this.setFocusable(true);
+      this.setTabable(true);
+      this.vScrollBar.setMouseWheelAmount(Gui::wheelScrollRate);
+
+      this.setCaretCharPosition(Point(0, 0));
+      this.lastAlign = this.getTextAlignment();
+    }
+
+    virtual ~TextBox() { this.clearKeyboardInputBlocker(); }
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual void updateText()
+    {
+      if (this.isWordWrap())
+        this.makeLinesFromWordWrap();
+      else
+        this.makeLinesFromNewline();
+
+      this.boxLayoutIsValid = false;
+      this.lineCharMetadataCache.reset();
+      this.linePixelMetadataCache.reset();
+      this.selectionRectanglesCache.reset();
+    } // Updates the text by splitting it into lines and updates the text.
+
+    virtual void logic(f64 timeElapsed) override
+    {
+      Widget::logic(timeElapsed);
+      this.processBlinkEvent(timeElapsed);
+
+      if (this.getTextAlignment() != this.lastAlign)
+      {
+        this.updateText();
+        this.lastAlign = this.getTextAlignment();
+      }
+      if (this.focusOnNextLogic)
+      {
+        this.focusOnNextLogic = false;
+        this.focus();
+      }
+    } // Handles the blinking.
+
+    HorizontalAlign getTextAlignment() const
+    {
+      return this.style.getHorizontalAlign();
+    } // @return The text alignment (LEFT, CENTER, RIGHT).
+
+    virtual bool handlesMouseWheel(bool) const override
+    {
+      return this.hScrollBar.isVisible() || this.vScrollBar.isVisible() ||
+             this.getHScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling ||
+             this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling;
+    }
+
+    /** @return True if the text will be split into lines that fit the width of the TextBox. */
+    bool isWordWrap() const { return this.wordWrap; }
+
+    /** Sets whether or not the text will be split into lines that fit the width of the TextBox. */
+    void setWordWrap(bool wordWrap)
+    {
+      if (this.wordWrap == wordWrap)
+        return;
+      this.wordWrap = wordWrap;
+      this.updateText();
+      this.updateScrollBars();
+    }
+
+    virtual bool mouseDrag(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseDrag(mouseEvent);
+      if (mouseEvent.getButton() != MouseButton::LEFT || !this.isSelectable())
+        return false;
+
+      this.dragged = true;
+      // relative mouse position
+      Point p = mouseEvent.getPosition();
+
+      Point cpos = this.pixelToCharPosition(p);
+      this.setCaretCharPosition(cpos);
+
+      this.setSelection(this.mouseDownIndex, this.indexFromCharPosition(cpos));
+      return true;
+    }
+
+    virtual bool mouseUp(const MouseEvent&) override
+    {
+      this.dragged = false;
+      return true;
+    }
+
+    virtual void onSizeChanged(Dimension originalSize) override
+    {
+      super::onSizeChanged(originalSize);
+      this.boxLayoutIsValid = false;
+    }
+
+    virtual void flagsChanged() override
+    {
+      Widget::flagsChanged();
+      this.boxLayoutIsValid = false; // Scroll bars may need reconfiguring
+    }
+
+    virtual void focusGained(TabbedIn tabbedIn) override
+    {
+      Widget::focusGained(tabbedIn);
+      this.scrollToCaretDesired = true;
+      this.createKeyboardInputBlocker();
+      this.setBlinking(true);
+      this.invalidateBlink();
+      if (tabbedIn)
+        this.selectAll();
+    }
+
+    virtual void focusLost() override
+    {
+      Widget::focusLost();
+      this.stashedSelectionIndexes = this.selectionIndexes;
+      this.clearSelection();
+      this.clearKeyboardInputBlocker();
+    }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      if (mouseEvent.getButton() == MouseButton::RIGHT)
+      {
+        if (this.isReadOnly())
+          return false;
+        this.setTextAndCallOnTextEdited(std::String());
+
+        if (!this.isFocused())
+          this.focus();
+        return true;
+      }
+
+      if (mouseEvent.getButton() != MouseButton::LEFT)
+        return false;
+      this.dragged = false;
+
+      // relative mouse position
+      Point ppos = mouseEvent.getPosition();
+      Point cpos = this.pixelToCharPosition(ppos);
+      if (Gui::instance->input->getInputMethod() != Input::PlayerInputMethod::GameController)
+        this.setCaretCharPosition(cpos);
+      this.mouseDownIndex = this.indexFromCharPosition(cpos);
+
+      this.clearSelection();
+      return true;
+    }
+
+    virtual bool mouseEnter(const MouseEvent& mouseEvent) override
+    {
+      super::mouseEnter(mouseEvent);
+      this.mouseIsInside = true;
+      return true;
+    }
+
+    virtual bool mouseLeave(const MouseEvent& mouseEvent) override
+    {
+      super::mouseLeave(mouseEvent);
+      this.mouseIsInside = false;
+      return true;
+    }
+
+    virtual bool keyDown(const KeyEvent& keyEvent) override
+    {
+      this.handleKeyboard(keyEvent);
+      return true;
+    }
+
+    virtual bool keyRepeat(const KeyEvent& keyEvent) override
+    {
+      this.handleKeyboard(keyEvent);
+      return true;
+    }
+
+    virtual bool mouseWheelDown(const MouseEvent& mouseEvent) override
+    {
+      if (this.vScrollBar.isVisible() || this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+      {
+        this.vScrollBar.wheelScrollDown(mouseEvent.getMouseWheelChange());
+        return true;
+      }
+      return super::mouseWheelDown(mouseEvent);
+    }
+
+    virtual bool mouseWheelUp(const MouseEvent& mouseEvent) override
+    {
+      if (this.vScrollBar.isVisible() || this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+      {
+        this.vScrollBar.wheelScrollUp(mouseEvent.getMouseWheelChange());
+        return true;
+      }
+      return super::mouseWheelUp(mouseEvent);
+    }
+
+    virtual TextInputInfo queryTextInputInfo() override
+    {
+      Point caretPosition = this.getCaretPixelPosition();
+      TextInputInfo info;
+      info.textBox = &this;
+      info.enabled = this.isEnabled() && !this.isReadOnly();
+      info.pos.x = this.getLeftPadding();
+      // Use the style's top padding instead of this->getTopPadding() because the latter includes the "top border" of the textfield,
+      // which we do not want.
+      info.pos.y = this.getTopPadding() + caretPosition.y;
+      info.width = this.getContentWidth();
+      info.height = this.style.getFont()->getLineHeight();
+      info.cursorOffset = caretPosition.x;
+      return info;
+    }
+
+    virtual void scrollToCaret()
+    {
+      Point caretCharPosition = this.getCaretCharPosition();
+      Point caretPixelPosition = this.getCaretPixelPosition();
+      this.validate(); // Ensure scroll bars are updated because we're about to ask them about heights and stuff
+
+      // handle row
+      if (this.getHeight() != 0)
+      {
+        i32 hScrollOffset = this.hScrollBar.isVisible() ? this.hScrollBar.getHeight() : 0;
+
+        i32 topEdge = 0;
+        i32 bottomEdge = this.getContentHeight() - hScrollOffset;
+
+        if (caretPixelPosition.y + this.getLineHeight() > bottomEdge)
+        {
+          i32 newBottom = (caretCharPosition.y + 1) * this.getLineHeight();
+          this.vScrollBar.setValue(newBottom - bottomEdge);
+        }
+
+        if (caretPixelPosition.y < topEdge)
+        {
+          i32 newTop = caretCharPosition.y * this.getLineHeight();
+          this.vScrollBar.setValue(newTop);
+        }
+      }
+
+      // handle column
+      {
+        i32 vScrollOffset = this.vScrollBar.isVisible() ? this.vScrollBar.getWidth() : 0;
+
+        i32 leftEdge = 0;
+        i32 rightEdge = this.getContentWidth() + this.getWidthForTextModifier() - vScrollOffset;
+        i32 lineBaseOffset = this.getLineOffset(caretCharPosition.y);
+        i32 currentCaretPosition = this.getHorizontalOffset() + lineBaseOffset + this.getLineWidth(caretCharPosition.y, caretCharPosition.x);
+
+        // scroll over by roughly 10 characters
+        i32 scrollAmount = this.style.getFont()->getTextWidth(std::String("X"), RichTextSetting::Disabled) * 10;
+        scrollAmount = std::min(scrollAmount, rightEdge / 3);
+
+        if (currentCaretPosition >= rightEdge)
+        {
+          i32 newRight = lineBaseOffset + this.getLineWidth(caretCharPosition.y, caretCharPosition.x) + scrollAmount;
+          this.hScrollBar.setValue(newRight - rightEdge);
+        }
+        else if (currentCaretPosition <= leftEdge)
+        {
+          i32 newLeft = lineBaseOffset + this.getLineWidth(caretCharPosition.y, caretCharPosition.x) - scrollAmount;
+          this.hScrollBar.setValue(newLeft);
+        }
+        else
+          this.hScrollBar.setValue(this.hScrollBar.getValue());
+      }
+
+      this.caretPixelPositionCache.reset();
+      this.selectionRectanglesCache.reset();
+    } // Scrolls to the caret if needed.
+
+    virtual void setText(const std::String& text) override
+    {
+      this.setTextInternal(std::String(text));
+      if (!this.isReadOnly())
+        this.setCaretCharPosition(this.charPositionFromIndex(this.getTextLength()));
+    }
+
+    virtual void setText(std::String&& text) override
+    {
+      this.setTextInternal(std::move(text));
+      if (!this.isReadOnly())
+        this.setCaretCharPosition(this.charPositionFromIndex(this.getTextLength()));
+    }
+
+    virtual void setHScrollPolicy(ScrollPolicy policy)
+    {
+      this.hScrollPolicy = policy;
+      this.updateScrollBars();
+    }
+
+    virtual void setVScrollPolicy(ScrollPolicy policy)
+    {
+      this.vScrollPolicy = policy;
+      this.updateScrollBars();
+    }
+
+    virtual ScrollPolicy getHScrollPolicy() const { return this.hScrollPolicy; }
+    virtual ScrollPolicy getVScrollPolicy() const { return this.vScrollPolicy; }
+
+    virtual bool isHScrollNeeded() const
+    {
+     if (this.getHScrollPolicy() == ScrollPolicy::Never || this.getHScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        return false;
+      if (this.getHScrollPolicy() == ScrollPolicy::Always)
+        return true;
+      if (this.getWidestUnwrappableLineWidth() > this.getContentWidth())
+        return true;
+      if (this.getVScrollPolicy() != ScrollPolicy::Never &&
+          (this.getLinesHeight() > this.getContentHeight() &&
+           this.getWidestUnwrappableLineWidth() > (this.getContentWidth() - this.vScrollBar.getWidth())))
+        return true;
+      return false;
+    }
+
+    virtual bool isVScrollNeeded() const
+    {
+     if (this.getVScrollPolicy() == ScrollPolicy::Never || this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        return false;
+      if (this.getVScrollPolicy() == ScrollPolicy::Always)
+        return true;
+
+      if (this.getLinesHeight() > this.getContentHeight())
+        return true;
+      if (this.getHScrollPolicy() != ScrollPolicy::Never &&
+          (this.getWidestUnwrappableLineWidth() > this.getContentWidth() &&
+           this.getLinesHeight() > (this.getContentHeight() - this.hScrollBar.getHeight())))
+        return true;
+      return false;
+    }
+
+    virtual bool isTextBox() const override { return true; }
+
+    void scrollTo(i32 x, i32 y)
+    {
+      this.hScrollBar.setValue(x);
+      this.vScrollBar.setValue(y);
+    }
+
+    void scrollToH(i32 x) { this.hScrollBar.setValue(x); }
+    void scrollToV(i32 x) { this.vScrollBar.setValue(x); }
+    i32 getCurrentScrollX() const { return this.hScrollBar.getValue(); }
+    i32 getCurrentScrollY() const { return this.vScrollBar.getValue(); }
+    i32 getMinScrollH() const { return this.hScrollBar.getMinValue(); }
+    i32 getMinScrollV() const { return this.vScrollBar.getMinValue(); }
+    i32 getMaxScrollH() const { return this.hScrollBar.getMaxValue(); }
+    i32 getMaxScrollV() const { return this.vScrollBar.getMaxValue(); }
+
+    i32 getWidestUnwrappableLineWidth() const
+    {
+      return this.isWordWrap() ? 0 : this.getLinePixelMetadata().widestLineWidth;
+    } // @return Width (in pixels) of the widest line of text, or 0 if wrapping is allowed
+
+    i32 getWidestLineWidth() const { return this.getLinePixelMetadata().widestLineWidth; }
+
+    virtual i32 getLinesHeight() const
+    {
+      return i32(this.resizableText.lines().size() * this.getLineHeight());
+    } // @return Height (in pixels) of all lines of text, combined
+
+    virtual void resizeToContents() override
+    {
+      if (this.isHorizontallyStretchable())
+      {
+        Widget::setSize(0, 0);
+        return;
+      }
+
+      // Calculate required width and height as if no line wrapping is happening.
+      // If line wrapping ends up being needed setSize(...) will handle it.
+      i32 requiredWidth = 0;
+      i32 requiredHeight = 0;
+      {
+        ResizableText tempText(this.style.getFont(), this.style.getRichTextSettings());
+        tempText.setString(std::String(this.getText()));
+        tempText.refresh(this.getFont(), std::Limits<i32>::max(), std::Limits<i32>::max());
+        requiredHeight = i32(this.style.getFont()->getLineHeight() * tempText.lines().size()) + this.getVerticalPaddings();
+        requiredWidth = tempText.getMaxRowWidth() + this.getHorizontalMargins();
+      }
+
+      this.setSize(requiredWidth, requiredHeight);
+    } // Resizes to fit the height if word wrapped, otherwise resizes to fit the width and height.
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      agui::Dimension originalSize = this.getSize();
+      super::setSize(width, height, setSizeInfo);
+
+      if (this.isWordWrap())
+      {
+        if (originalSize != this.getSize())
+          this.updateText();
+
+        i32 hscroll = 0;
+        if (this.isHScrollNeeded())
+          hscroll = this.hScrollBar.getHeight();
+        if ((setSizeInfo.horizontal == Change::Squashing || width > this.getWidth()) &&
+            this.style.isHorizontallyStretchable() != StretchRule::On)
+          Widget::setSize(this.getWidestLineWidth() + this.getHorizontalPaddings(),
+                          this.getLinesHeight() + this.getVerticalPaddings() + hscroll);
+        this.sizeBeforeStretching.height = this.getHeight();
+      }
+      else if (originalSize != this.getSize())
+        this.updateText();
+
+      this.updateScrollBars();
+    }
+
+    virtual KeyboardInputBlockType getKeyboardInputBlockType() const { return this.keyboardBlockType; }
+
+    virtual void setKeyboardInputBlockType(KeyboardInputBlockType type)
+    {
+      if (this.keyboardBlockType == type)
+        return;
+
+      this.keyboardBlockType = type;
+      if (this.keyboardBlockType == KeyboardInputBlockType::None)
+        this.clearKeyboardInputBlocker();
+      else if (this.isFocused())
+        this.createKeyboardInputBlocker();
+    }
+
+    virtual i32 getColumnIndexFromPixelPosition(i32 row, i32 x) const
+    {
+      return this.resizableText.getColumnIndexFromPixelPosition(row, x);
+    }
+
+    virtual CursorProvider::CursorEnum getEnterCursor() const override { return CursorProvider::EDIT_CURSOR; }
+    virtual const ElementImageSet* getBorderImageSet() const override { return this.chooseBackground(); }
+    // @return caret's position within the linear text ('\n' counted as one character), in characters
+    i32 getCaretCharIndex() const { return this.caretCharIndex; }
+
+    void setCaretCharIndex(i32 index, bool fromResize = false)
+    {
+      if (index < 0)
+        index = 0;
+
+      this.setBlinking(true);
+      this.invalidateBlink();
+
+      if (index == this.caretCharIndex)
+        return;
+
+      this.caretCharIndex = index;
+      this.caretCharPositionCache.reset();
+      this.caretPixelPositionCache.reset();
+
+      this.arrowUpAndDownTemporaryXValue = -1;
+
+      this.scrollToCaretDesired = true;
+      if (!fromResize)
+        this.rememberedVerticalPosition = this.vScrollBar.getValue();
+    }
+
+    virtual void setCaretCharPosition(const Point& cpos, bool fromResize = false)
+    {
+      this.setCaretCharIndex(this.indexFromCharPosition(cpos), fromResize);
+    } // Relocates the caret based on the Horizontal and Vertical offsets.
+
+    virtual const std::Vector<std::StringView>& getTextLines() const { return this.resizableText.lines(); }
+    void setTextAndCallOnTextEdited(std::String&& text) { this.editText(std::move(text)); }
+
+    void onTextSettingsChanged()
+    {
+      this.resizableText.setRichTextSetting(this.style.getRichTextSettings());
+      this.updateText();
+      this.triggerResize();
+    }
+
+    /** Appends the parameter UTF8 encoded string to the TextBox.
+     * @param atCurrentPosition Determines if it should be appended starting
+     * at the caret position or at the end.
+     * @param repositionCaret Determines if the caret should be moved to the end of the appended text. */
+    void appendText(const std::String& text, bool atCurrentPosition = true, bool repositionCaret = true)
+    {
+      this.deleteSelection(false);
+      i32 index = 0;
+      if (atCurrentPosition)
+        index = this.getCaretCharIndex();
+      else
+        index = i32(UTF8::length(this.getText()));
+
+      std::String newText = this.getText();
+      UTF8::insert(newText, index, text);
+
+      i32 newCharIndex = 0;
+      if (newText.length() > this.getMaxLength())
+      {
+        usize endIndex = this.getMaxLength();
+        UTF8::bringToPrevUnichar(endIndex, newText);
+        newText.resize(endIndex);
+        newCharIndex = i32(UTF8::length(newText));
+      }
+      else
+        newCharIndex = index + i32(UTF8::length(text));
+
+      this.editText(std::move(newText));
+
+      if (repositionCaret)
+        this.setCaretCharIndex(newCharIndex);
+    }
+
+    void setSelectable(bool select)
+    {
+      this.selectable = select;
+      if (!select)
+        this.clearSelection();
+    }
+
+    bool isSelectable() const { return this.selectable; }
+
+    void selectAll()
+    {
+      this.setSelection(0, i32(UTF8::length(this.getText())));
+      this.setCaretCharIndex(this.getSelectionEnd());
+    }
+
+    void clearSelection() { this.setSelection(0, 0); }
+    void setReadOnly(bool readOnly = true) { this.readOnly = readOnly; }
+    bool isReadOnly() const { return this.readOnly; }
+    void setMaxLength(i32 maxLength) { this.maxLength = maxLength; }
+    usize getMaxLength() const { return this.maxLength; }
+
+    static i32 findWordBoundaryInText(std::StringView text, i32 currentPosition, TextMoveDirection direction)
+    {
+      i32 offset;
+      std::Function<usize(usize&, std::StringView)> advance;
+
+      if (direction == TextMoveDirection::Forwards)
+      {
+        offset = 1;
+        advance = [](usize& bytePositionIt, std::StringView text)
+        {
+          return UTF8::bringToNextUnichar(bytePositionIt, text);
+        };
+      }
+      else
+      {
+        offset = -1;
+        advance = [](usize& bytePositionIt, std::StringView text)
+        {
+          return UTF8::bringToPrevUnichar(bytePositionIt, text);
+        };
+      }
+
+      usize length = UTF8::length(text);
+      i32 start = std::max(std::min(currentPosition, i32(length)), 0);
+
+      usize stringByteIndex = 0;
+      for (i32 i = 0; i != start; i++)
+        UTF8::bringToNextUnichar(stringByteIndex, text);
+
+      i32 position = start;
+      bool lastCharacterWasWhitespace = false;
+
+      while (true)
+      {
+        usize previousByteIndex = stringByteIndex;
+        usize letterLength = advance(stringByteIndex, text);
+
+        if (letterLength == 0) // end of string
+          break;
+
+        usize charStart = std::min(previousByteIndex, stringByteIndex);
+        auto character = text.substr(charStart, letterLength);
+        bool whitespace = (character.size() == 1) ? (isalnum(static_cast<u8>(character[0])) == 0) : false;
+
+        if (position != start && whitespace && !lastCharacterWasWhitespace)
+          return position;
+
+        position += offset;
+        lastCharacterWasWhitespace = whitespace;
+      }
+
+      if (position <= 0)
+        return 0;
+      return i32(UTF8::length(text));
+    }
+
+    void textInputHandleKeyEvent(const KeyEvent& keyEvent)
+    {
+      if (this.handleHotkeys(keyEvent))
+        return;
+
+      if (keyEvent.getExtendedKey() == EXT_KEY_UP      || keyEvent.getExtendedKey() == EXT_KEY_DOWN  ||
+          keyEvent.getExtendedKey() == EXT_KEY_LEFT    || keyEvent.getExtendedKey() == EXT_KEY_RIGHT ||
+          keyEvent.getExtendedKey() == EXT_KEY_HOME    || keyEvent.getExtendedKey() == EXT_KEY_END   ||
+          keyEvent.getExtendedKey() == EXT_KEY_PAGE_UP || keyEvent.getExtendedKey() == EXT_KEY_PAGE_DOWN)
+      {
+        i32 oldIndex = this.getCaretCharIndex();
+
+        if (keyEvent.getExtendedKey() == EXT_KEY_HOME)
+          this.setCaretCharPosition(this.findLineEdge(this.getCaretCharIndex(), TextMoveDirection::Backwards));
+        else if (keyEvent.getExtendedKey() == EXT_KEY_END)
+          this.setCaretCharPosition(this.findLineEdge(this.getCaretCharIndex(), TextMoveDirection::Forwards));
+        else if (keyEvent.getExtendedKey() == EXT_KEY_PAGE_UP)
+        {
+          Point newPosition = this.charPositionFromIndex(this.getCaretCharIndex());
+          newPosition.y = newPosition.y - this.getVisibleLineCount() / 2;
+          this.setCaretCharPosition(newPosition);
+        }
+        else if (keyEvent.getExtendedKey() == EXT_KEY_PAGE_DOWN)
+        {
+          Point newPosition = this.charPositionFromIndex(this.getCaretCharIndex());
+          newPosition.y = newPosition.y + this.getVisibleLineCount() / 2;
+          this.setCaretCharPosition(newPosition);
+        }
+        else
+        {
+          this.handleArrowKey(keyEvent);
+        }
+
+        if (keyEvent.shift())
+        {
+          i32 newIndex = this.getCaretCharIndex();
+          if (oldIndex == newIndex)
+            return;
+          if (this.isSelectionEmpty())
+            this.setSelection(oldIndex, newIndex);
+          else
+          {
+            if (oldIndex == this.getSelectionEnd())
+              this.setSelection(this.getSelectionStart(), newIndex);
+            else
+              this.setSelection(this.getSelectionEnd(), newIndex);
+          }
+        }
+        else
+          this.clearSelection();
+      }
+      else if (!this.isReadOnly())
+      {
+        if (keyEvent.getKey() == KEY_BACKSPACE || keyEvent.getKey() == KEY_DELETE)
+        {
+          RichTextHandler::DeleteCharsResult result = this.resizableText.deleteChars(this.getCaretCharIndex(),
+                                                                                     this.selectionIndexes,
+                                                                                     keyEvent.getKey() == KEY_BACKSPACE ? TextMoveDirection::Backwards : TextMoveDirection::Forwards,
+                                                                                     keyEvent.optionOrControl() ? TextMoveType::Word : TextMoveType::SingleChar);
+          this.editText(std::move(result.newText));
+          const i32 fixedIndex = this.getFont()->getRichTextHandler()->fixCursorPosition(this.resizableText.getRichTextData(), result.newCursorIndex);
+          this.setCaretCharIndex(fixedIndex);
+        }
+        else if (keyEvent.getKey() == KEY_ENTER)
+        {
+          if (keyEvent.shift() || !this.confirmOnEnter)
+          {
+            if (!this.isSelectionEmpty())
+              this.deleteSelection(false);
+
+            this.addToNextCharacter('\n');
+          }
+          else
+            this.dispatchConfirm(keyEvent);
+        }
+        else if (keyEvent.getKey() == KEY_TAB && keyEvent.metaOrControl())
+        {
+          if (!this.isSelectionEmpty())
+            this.deleteSelection(false);
+
+          for (usize i = 0; i < 4; i++)
+            this.addToNextCharacter(' ');
+        }
+        else if (keyEvent.getUnichar() >= ' ')
+        {
+          if (!this.isSelectionEmpty())
+            this.deleteSelection(false);
+          this.addToNextCharacter(keyEvent.getUnichar());
+        }
+      }
+    }
+
+    virtual Widget* getGameControllerHoveredChildInternal() override { return (this.isReadOnly() ? nullptr : &this); }
+
+    bool pasteClipboard()
+    {
+      if (!this.isReadOnly())
+      {
+        const std::String pasteResult = SystemClipboard::paste(this.filterNewlinesInPaste);
+        if (!pasteResult.empty() && this.canPasteText(pasteResult))
+        {
+          this.deleteSelection(false);
+          this.appendText(pasteResult, true, true);
+          return true;
+        }
+      }
+      return false;
+    }
+
+  private:
+    virtual void handleKeyboard(const KeyEvent& keyEvent) { this.textInputHandleKeyEvent(keyEvent); }
+
+    void clearKeyboardInputBlocker()
+    {
+      delete this.keyboardInputBlocker;
+      this.keyboardInputBlocker = nullptr;
+    }
+
+    void createKeyboardInputBlocker()
+    {
+      if (!this.keyboardInputBlocker && this.keyboardBlockType != KeyboardInputBlockType::None)
+        this.keyboardInputBlocker = KeyboardInputBlockerFactory::createKeyboardInputBlocker(this.keyboardBlockType);
+    }
+
+    const Color& getCurrentFontColor()
+    {
+      return this.isEnabled() ? this.style.getFontColor() : this.style.getDisabledFontColor();
+    }
+
+  protected:
+    enum class HotKeyType : u8
+    {
+      None,
+      SelectAll,
+      Copy,
+      Cut,
+      Paste,
+    };
+
+    static HotKeyType getHotkeyType(const KeyEvent& keyEvent)
+    {
+      if constexpr (config::platform == Platform::Windows)
+      {
+        // On windows, altgr sends lctrl and ralt events.
+        // When using a layout which uses altgr as a compose key, and typing a
+        // character which is otherwise a hotkey (eg which is altgr-a in polish layout)
+        // we want to avoid triggering a hotkey.
+        if (keyEvent.control() && keyEvent.alt())
+          return HotKeyType::None;
+      }
+
+      bool isKeyDown = keyEvent.metaOrControl();
+      if (isKeyDown && keyEvent.getKey() == KEY_A)
+        return HotKeyType::SelectAll;
+      if (isKeyDown && keyEvent.getKey() == KEY_C)
+        return HotKeyType::Copy;
+      if (isKeyDown && keyEvent.getKey() == KEY_X)
+        return HotKeyType::Cut;
+      if (isKeyDown && keyEvent.getKey() == KEY_V)
+        return HotKeyType::Paste;
+      return HotKeyType::None;
+    }
+
+    virtual void setTextInternal(std::String&& text)
+    {
+      bool changed = text != this.resizableText.str();
+
+      usize textLengthInChars = text.size();
+      usize finalLengthInUTF8 = 0;
+      if (textLengthInChars > this.getMaxLength())
+      {
+        usize endIndex = this.getMaxLength();
+        UTF8::bringToPrevUnichar(endIndex, text);
+        text.resize(endIndex);
+        finalLengthInUTF8 = UTF8::length(text);
+        this.resizableText.setString(std::move(text));
+      }
+      else
+      {
+        finalLengthInUTF8 = UTF8::length(text);
+        this.resizableText.setString(std::move(text));
+      }
+
+      this.clearSelection();
+
+      if (changed)
+      {
+        if (this.caretCharIndex > i32(finalLengthInUTF8))
+          this.setCaretCharIndex(i32(finalLengthInUTF8));
+        if (this.dragged)
+        {
+          this.mouseDownIndex = 0;
+          this.getGui()->forceReleaseControlWithLock();
+          this.dragged = false;
+        }
+        this.updateText();
+      }
+    }
+
+    i32 indexFromCharPosition(const Point& cpos) const
+    {
+      const LineCharMetadata& lcmd = this.getLineCharMetadata();
+      i32 row = cpos.y, col = cpos.x;
+      if (row < 0)
+        row = 0;
+      if (row >= i32(lcmd.lineCharIndexes.size()))
+        row = i32(lcmd.lineCharIndexes.size()) - 1;
+      if (col < 0)
+        col = 0;
+      i32 lineLength = i32(lcmd.lineLengths[row]);
+      if (col > lineLength)
+        col = lineLength;
+      usize byteIndex = lcmd.lineByteIndexes[row];
+      usize charIndex = lcmd.lineCharIndexes[row];
+      for (i32 candidateColumn = 0; candidateColumn <= lineLength; candidateColumn++)
+      {
+        if (col == candidateColumn)
+          return i32(charIndex);
+
+        [[maybe_unused]] usize charLength = UTF8::bringToNextUnichar(byteIndex, this.getText());
+        assert(charLength >= 1);
+        ++charIndex;
+      }
+      return i32(charIndex);
+    } // @return Index in the text (in characters) given a column and a row.
+
+    Point charPositionFromIndex(usize index) const
+    {
+      usize row;
+      const LineCharMetadata& md = this.getLineCharMetadata();
+
+      {
+        usize rowGuessMin = 0;
+        usize rowGuessMax = md.lineCharIndexes.size();
+        while (rowGuessMin < rowGuessMax - 1)
+        {
+          usize lineGuessMid = rowGuessMin + (rowGuessMax - rowGuessMin) / 2;
+          usize midRowIndex = i32(md.lineCharIndexes[lineGuessMid]);
+          if (index >= midRowIndex)
+            rowGuessMin = lineGuessMid;
+          else
+            rowGuessMax = lineGuessMid;
+        }
+        row = rowGuessMin;
+      }
+
+      usize rowCharIndex = md.lineCharIndexes[row];
+      usize byteIndex = md.lineByteIndexes[row];
+      usize charIndex = rowCharIndex;
+      while (charIndex < index)
+      {
+        [[maybe_unused]] usize charLength = UTF8::bringToNextUnichar(byteIndex, this.getText());
+        assert(charLength >= 1);
+        ++charIndex;
+      }
+
+      return Point(i32(charIndex - rowCharIndex), i32(row));
+    } // @return The column and row given a character index in the text.
+
+    void editText(std::String&& text)
+    {
+      if (this.resizableText.str() == text)
+        return;
+      this.setTextInternal(std::move(text));
+      this.dispatchTextEdit();
+    }
+
+    // @return X offset of the left edge of the numbered line of text,
+    // relative to the left edge of the text area,
+    // taking into account text alignment.
+    i32 getLineOffset(i32 line) const
+    {
+      i32 vScrollbarWidth = this.vScrollBar.isVisible() ? this.vScrollBar.getWidth() : 0;
+      i32 textAreaWidth = this.getContentWidth() - vScrollbarWidth;
+      i32 right = std::max(textAreaWidth, this.getWidestUnwrappableLineWidth());
+
+      switch (this.getTextAlignment())
+      {
+        case HorizontalAlign::Left:
+          return 0;
+        case HorizontalAlign::Center:
+          return (right / 2) - (this.getLineWidth(line) / 2);
+        case HorizontalAlign::Right:
+          return right - this.getLineWidth(line);
+        default:
+          throw std::RuntimeError("Bad value for textAlignment");
+      }
+    }
+
+    i32 getVisibleLineStart() const
+    {
+      if (this.getLineHeight() == 0)
+        return 0;
+      if (this.vScrollBar.isVisible() || this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        return this.vScrollBar.getValue() / this.getLineHeight();
+      return 0;
+    } // @return The index of the first line that is visible (Used for rendering).
+
+    i32 getVisibleLineCount() const
+    {
+      if (this.getLineHeight() == 0)
+        return 0;
+
+      i32 hoffset = 0;
+      if (this.hScrollBar.isVisible())
+        hoffset = this.hScrollBar.getHeight();
+
+      return ((this.getContentHeight() - hoffset) / this.getLineHeight()) + 1;
+    }
+
+    const Font* getFont() const { return this.style.getFont(); }
+
+    i32 getLineHeight() const
+    {
+      if (const RichTextData* richTextData = this.resizableText.getRichTextData())
+        return richTextData->lineHeight;
+      else
+        return this.getFont()->getLineHeight();
+    }
+
+    virtual void checkScrollPolicy()
+    {
+      this.hScrollBar.setVisible(this.isHScrollNeeded());
+      this.vScrollBar.setVisible(this.isVScrollNeeded());
+    } // Enables or disables the ScrollBars based on the ScrollPolicy.
+
+    virtual void resizeSBsToPolicy()
+    {
+      this.hScrollBar.setLocation(-this.getLeftPadding(), this.getHeight() - this.getTopPadding() - this.hScrollBar.getHeight());
+      this.vScrollBar.setLocation(this.getWidth() - this.getLeftPadding() - this.vScrollBar.getWidth(), -this.getTopPadding());
+
+      if (this.hScrollBar.isVisible() && this.vScrollBar.isVisible())
+      {
+        this.hScrollBar.setSize(this.vScrollBar.getAbsolutePosition().x - this.hScrollBar.getAbsolutePosition().x , this.hScrollBar.getHeight());
+        this.vScrollBar.setSize(this.vScrollBar.getWidth(), this.hScrollBar.getAbsolutePosition().y - this.vScrollBar.getAbsolutePosition().y);
+      }
+      else if (this.hScrollBar.isVisible())
+        this.hScrollBar.setSize(this.getWidth(), this.hScrollBar.getHeight());
+      else if (this.vScrollBar.isVisible())
+        this.vScrollBar.setSize(this.vScrollBar.getWidth(), this.getHeight());
+
+      this.textClippingRect = Rectangle(Point(0,0),
+                                        Dimension(this.getSize().width -
+                                                  (this.vScrollBar.isVisible() ? this.vScrollBar.getWidth() : 0),
+                                                  this.getSize().height -
+                                                  (this.hScrollBar.isVisible() ? this.hScrollBar.getHeight() : 0)));
+    } // Will resize the ScrollBars based on the policy.
+
+    virtual void adjustSBRanges()
+    {
+      i32 extraH = 0;
+      i32 extraV = 0;
+
+      if (this.hScrollBar.isVisible())
+        extraH += this.hScrollBar.getHeight();
+
+      if (this.vScrollBar.isVisible())
+        extraV += this.vScrollBar.getWidth();
+
+      // set vertical value
+      this.vScrollBar.setRangeFromPage(this.getContentHeight() - extraH, i32(this.resizableText.lines().size()) * this.getLineHeight());
+
+      // set horizontal value
+      this.hScrollBar.setRangeFromPage(this.getContentWidth() + this.getWidthForTextModifier() - extraV, this.getWidestUnwrappableLineWidth());
+
+      if (this.rememberedVerticalPosition != -1)
+        this.vScrollBar.setValue(this.rememberedVerticalPosition);
+    } // Will adjust the ScrollBar ranges based on the content width and content height.
+
+    virtual void updateScrollBars()
+    {
+      this.checkScrollPolicy();
+      this.resizeSBsToPolicy();
+      this.adjustSBRanges();
+      this.caretPixelPositionCache.reset();
+      if (this.isWordWrap())
+        this.caretCharPositionCache.reset();
+    } // Checks the policy, resizes the scroll bars, and adjusts the ranges.
+
+    virtual void makeLinesFromNewline()
+    {
+      this.resizableText.refresh(this.getFont(), std::Limits<i32>::max(), std::Limits<i32>::max());
+    } // Splits the text into lines only when it finds a newline character.
+
+    virtual void makeLinesFromWordWrap()
+    {
+      i32 widthForText = this.getContentWidth() + this.getWidthForTextModifier();
+
+      i32 maxHeight = this.getContentHeight();
+      if (this.getVScrollPolicy() == ScrollPolicy::Never)
+        maxHeight = std::Limits<i32>::max();
+
+      // First try fit without scrollbar
+      this.resizableText.refresh(this.getFont(), widthForText, maxHeight);
+      if (this.resizableText.getLinebreakResult() == ResizableText::Result::ExceededMaxHeight)
+      {
+        // If we need a scrollbar, then retry with less horizontal space and unlimited vertical space
+        widthForText = this.getContentWidth() + this.getWidthForTextModifier() - this.vScrollBar.getWidth();
+        this.resizableText.refresh(this.getFont(), widthForText, std::Limits<i32>::max());
+      }
+    } // Splits the text into lines when the width of the line exceeds the width of the TextBox.
+
+    i32 getVerticalOffset() const
+    {
+      if (this.vScrollBar.isVisible() || this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        return -this.vScrollBar.getValue();
+      return 0;
+    }
+
+    i32 getHorizontalOffset() const
+    {
+      if (this.hScrollBar.isVisible() || this.getHScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        return -this.hScrollBar.getValue();
+      return 0;
+    }
+
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.paintText(paintEvent, absolutePosition, nullptr, this.getVerticalOffset());
+    }
+
+    void paintText(const PaintEvent& paintEvent, const agui::Point& absolutePosition, const std::String* overrideText, i32 textStartY)
+    {
+      paintEvent.graphics()->pushClippingRect(&this,
+                                               Rectangle(this.textClippingRect.x,
+                                                         this.textClippingRect.y,
+                                                         this.textClippingRect.getWidth() + this.getWidthForTextModifier(),
+                                                         this.textClippingRect.getHeight()),
+                                               true,
+                                               &absolutePosition);
+
+      i32 textStartX = this.getHorizontalOffset();
+
+      // text selection
+      for (const auto& rect : this.getSelectionRectangles())
+      {
+        Point topLeft = rect.first;
+        Point widthHeight = rect.second;
+        paintEvent.graphics()->drawFilledRectangle(Rectangle(topLeft.x + textStartX, topLeft.y + textStartY, widthHeight.x, widthHeight.y),
+                                                   this.style.getSelectionBackgroundColor());
+      }
+
+      if (overrideText)
+        paintEvent.graphics()->drawText(Point(textStartX + this.getLineOffset(0), textStartY),
+                                        *overrideText,
+                                        this.getCurrentFontColor(),
+                                        this.style.getFont(),
+                                        RichTextSetting::Disabled,
+                                        HorizontalAlign::Left);
+      else
+      {
+        i32 linesSkipped = this.getVisibleLineStart();
+        i32 maxitems = this.getVisibleLineCount();
+        std::Vector<std::Pair<usize, Point>>& linePositions = paintEvent.graphics()->scratchLinePositions;
+        linePositions.clear();
+
+        for (i32 i = linesSkipped; i <= maxitems + linesSkipped; ++i)
+        {
+          if (i >= (i32)this.resizableText.lines().size())
+            break;
+
+          if (this.resizableText.getRichTextData())
+            linePositions.emplace_back(usize(i), Point(textStartX + this.getLineOffset(i),
+                                                       textStartY + (i * this.getLineHeight())));
+          else
+            paintEvent.graphics()->drawText(Point(textStartX + this.getLineOffset(i),
+                                                  textStartY + (i * this.getLineHeight())),
+                                            std::String(this.resizableText.lines()[i]).c_str(), this.getCurrentFontColor(), this.style.getFont(), RichTextSetting::Disabled, HorizontalAlign::Left);
+        }
+
+        if (this.resizableText.getRichTextData())
+          paintEvent.graphics()->drawTextLines(this.resizableText, linePositions, this.style.getFont(), this.getCurrentFontColor(), this.getHighlightColors());
+      }
+
+      if (this.isFocused() && !this.isReadOnly() && this.isBlinking())
+      {
+        this.paintCursor(paintEvent, this.getCaretPixelPosition());
+      }
+
+      paintEvent.graphics()->popClippingRect();
+    }
+
+    virtual void paintCursor(const PaintEvent& paintEvent, Point topLeft)
+    {
+      paintEvent.graphics()->drawLine(topLeft,
+                                      Point(topLeft.x, topLeft.y + this.getLineHeight()),
+                                      this.getCurrentFontColor());
+    }
+
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      // validate() also fixes child widgets.
+      // This is a hack that might work due paintBackground
+      // happens to be called before painting of other things.
+      this.validate();
+      this.chooseBackground()->base.draw(paintEvent, this.textClippingRect, absolutePosition);
+    }
+
+    virtual void paintBackgroundShadow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      auto rectangle = this.getSizeRectangle();
+      if (this.vScrollBar.isVisible())
+        rectangle.width -= this.vScrollBar.getWidth();
+      if (this.hScrollBar.isVisible())
+        rectangle.height -= this.hScrollBar.getHeight();
+      if (paintEvent.graphics()->shadowView)
+        this.chooseBackground()->shadow.draw(paintEvent, rectangle, absolutePosition);
+    }
+
+    virtual const ElementImageSet* chooseBackground() const
+    {
+      if (!this.isEnabled())
+        return this.style.getDisabledBackground();
+      if (this.isFocused() && !this.isReadOnly())
+        return this.style.getActiveBackground();
+      if (Gui::instance->input->getInputMethod() == Input::PlayerInputMethod::GameController)
+        if (this.mouseIsInside && !this.isReadOnly())
+          return this.style.getGameControllerHoveredBackground();
+      return this.style.getDefaultBackground();
+    }
+
+    virtual Point pixelToCharPosition(const Point& pos) const
+    {
+      if (this.getLineHeight() == 0)
+        return Point(0, 0);
+
+      i32 x = pos.x;
+      i32 y = pos.y;
+
+      if (this.vScrollBar.isVisible() || this.getVScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        y += this.vScrollBar.getValue();
+      y -= this.getTopPadding();
+
+      i32 row = y / this.getLineHeight();
+      i32 column = 0;
+
+      if (row >= (i32)this.resizableText.lines().size())
+        row = (i32)(this.resizableText.lines().size() - 1);
+
+      if (row < 0)
+        row = 0;
+
+      x -= this.getLeftPadding();
+      if (this.hScrollBar.isVisible() || this.getHScrollPolicy() == ScrollPolicy::DontShowButAllowScrolling)
+        x += this.hScrollBar.getValue();
+      x -= this.getLineOffset(row);
+
+      column = this.getColumnIndexFromPixelPosition(row, x);
+      return Point(column, row);
+    } // Finds which character the mouse is on.
+
+    virtual bool canPasteText(std::StringView text) const { (void)text; return true; }
+
+    virtual void displaySizeChanged() override
+    {
+      super::displaySizeChanged();
+      this.resizableText.refresh();
+    }
+
+    Point findLineEdge(i32 currentPosition, TextMoveDirection direction)
+    {
+      Point position = this.charPositionFromIndex(currentPosition);
+      if (direction == TextMoveDirection::Backwards)
+        position.x = 0;
+      else
+        position.x = this.resizableText.lines().empty() ? 0 : i32(UTF8::length(this.resizableText.lines()[position.y]));
+
+      return position;
+    }
+
+    void handleArrowKey(const KeyEvent& keyEvent)
+    {
+      i32 oldIndex = this.getCaretCharIndex();
+      Point oldPosition = this.charPositionFromIndex(oldIndex);
+
+      if (keyEvent.getExtendedKey() == EXT_KEY_LEFT || keyEvent.getExtendedKey() == EXT_KEY_RIGHT)
+      {
+        TextMoveDirection direction = keyEvent.getExtendedKey() == EXT_KEY_RIGHT ? TextMoveDirection::Forwards : TextMoveDirection::Backwards;
+        TextMoveType type = keyEvent.optionOrControl() ? TextMoveType::Word : TextMoveType::SingleChar;
+
+        i32 newIndex = this.resizableText.getCursorMoveIndex(oldIndex, direction, type);
+        this.setCaretCharIndex(newIndex);
+      }
+      else if (keyEvent.getExtendedKey() == EXT_KEY_DOWN || keyEvent.getExtendedKey() == EXT_KEY_UP)
+      {
+        i32 newY = keyEvent.getExtendedKey() == EXT_KEY_DOWN ? oldPosition.y + 1 : oldPosition.y - 1;
+
+        // Try to find character on the new line with the closest x coordinate as possible to
+        // the one we're moving from.
+        if (newY >= 0 && newY < i32(this.resizableText.lines().size()))
+        {
+          // Saving this temporary allows us to keep the same "target x position" for a whole string of
+          // arrows up and down. This means we can eg. arrow up to a shorter line, then up again to a long one
+          // and still keep the position we had at the beginning instead of moving to the position we were
+          // at in the short one.
+          // The temporary is cleared whenever the cursor moves for any reason other than arrow up or down.
+          i32 targetXPosition = this.arrowUpAndDownTemporaryXValue;
+
+          if (targetXPosition == -1)
+          {
+            targetXPosition = this.getLineWidth(oldPosition.y, oldPosition.x);
+            targetXPosition += this.getLineOffset(oldPosition.y);
+          }
+
+          i32 offsetTarget = targetXPosition;
+          offsetTarget -= this.getLineOffset(newY);
+
+          i32 newX = this.resizableText.getColumnIndexFromPixelPosition(newY, offsetTarget);
+
+          this.setCaretCharPosition(Point(newX, newY));
+          this.arrowUpAndDownTemporaryXValue = targetXPosition;
+        }
+      }
+      else
+        assert(false && "Invalid keyEvent passed to handleArrowKey");
+    }
+
+    void addToNextCharacter(i32 unichar)
+    {
+      char buffer[8];
+      for (i32 i = 0; i < 8; ++i)
+        buffer[i] = 0;
+
+      usize size = UTF8::encodeUtf8(buffer, unichar);
+      if (this.getText().size() + size > this.getMaxLength())
+        return;
+      std::String character = buffer;
+
+      if (character.empty())
+        return;
+      std::String text = this.getText();
+
+      i32 index = this.getCaretCharIndex();
+
+      UTF8::insert(text, index, character);
+      this.editText(std::move(text));
+
+      index = index + 1;
+      index = this.getFont()->getRichTextHandler()->fixCursorPosition(this.resizableText.getRichTextData(), index);
+      this.setCaretCharIndex(index);
+    } // Adds the UTF32 character, as UTF8, in front of the caret.
+
+    std::String getSelectedText() const
+    {
+      if (this.isSelectionEmpty())
+        return std::String();
+      return UTF8::subStr(this.getText(), this.getSelectionStart(), this.getSelectionEnd() - this.getSelectionStart());
+    } // @return The UTF8 encoded string representing the selection.
+
+    bool handleHotkeys(const KeyEvent& keyEvent)
+    {
+      switch (TextBox::getHotkeyType(keyEvent))
+      {
+        case HotKeyType::SelectAll:
+        {
+          this.selectAll();
+          return true;
+        }
+        case HotKeyType::Copy:
+        {
+          if (this.getSelectionEnd() - this.getSelectionStart() > 0)
+            SystemClipboard::copy(this.getSelectedText());
+          return true;
+        }
+        case HotKeyType::Cut:
+        {
+          if (this.getSelectionEnd() - this.getSelectionStart() > 0)
+          {
+            SystemClipboard::copy(this.getSelectedText());
+
+            if (!this.isReadOnly())
+              this.deleteSelection(true);
+          }
+          return true;
+        }
+        case HotKeyType::Paste:
+        {
+          this.pasteClipboard();
+          return true;
+        }
+        case HotKeyType::None:
+      }
+
+      return false;
+    }
+
+    void deleteSelection(bool dispatchEvent)
+    {
+      if (this.isSelectionEmpty())
+        return;
+
+      RichTextHandler::DeleteCharsResult result = this.resizableText.deleteChars(
+            this.getCaretCharIndex(),
+            this.selectionIndexes,
+            TextMoveDirection::Forwards,
+            TextMoveType::SingleChar);
+      if (dispatchEvent)
+        this.editText(std::move(result.newText));
+      else
+        this.setText(std::move(result.newText));
+      this.setCaretCharIndex(result.newCursorIndex);
+    }
+
+    virtual i32 getWidthForTextModifier() const { return 0; }
+
+  public:
+    /** Sets the selected / highlighted text given a zero based start index (in UTF8 characters)
+     * and a zero based end index (in UTF8 characters). (So to highlight the first character call with (0, 1) ). */
+    void setSelection(i32 startIndex, i32 endIndex)
+    {
+      // swap so that the order is smallest to largest
+      if (startIndex > endIndex)
+      {
+        i32 temp = startIndex;
+        startIndex = endIndex;
+        endIndex = temp;
+      }
+
+      if (!this.isSelectable())
+      {
+        startIndex = 0;
+        endIndex = 0;
+      }
+
+      this.selectionIndexes = Point(startIndex, endIndex);
+
+      this.selectionRectanglesCache.reset();
+    }
+
+    void restoreLastSelection() { this.setSelection(this.stashedSelectionIndexes.x, this.stashedSelectionIndexes.y); }
+
+  protected:
+    virtual i32 getLineWidth(i32 row, i32 endIndex = std::Limits<i32>::max()) const
+    {
+      if (endIndex == std::Limits<i32>::max() && row >= 0 && row < i32(this.getLinePixelMetadata().lineWidths.size()))
+        return this.getLinePixelMetadata().lineWidths[row];
+      return this.resizableText.getSubstringWidth(row, endIndex);
+    }
+
+  public:
+    i32 getSelectionStart() const { return this.selectionIndexes.x; }
+    i32 getSelectionEnd() const { return this.selectionIndexes.y; }
+    bool isSelectionEmpty() const { return this.getSelectionStart() == this.getSelectionEnd(); }
+  protected:
+    TextHighlightErrorColors getHighlightColors() const
+    {
+      if (this.isFocused() && !this.isReadOnly())
+        return TextHighlightErrorColors
+        {
+          this.style.getSelectedRichTextHighlightErrorColor(),
+          this.style.getSelectedRichTextHighlightWarningColor(),
+          this.style.getSelectedRichTextHighlightOkColor()
+        };
+
+      return TextHighlightErrorColors
+      {
+        this.style.getRichTextHighlightErrorColor(),
+        this.style.getRichTextHighlightWarningColor(),
+        this.style.getRichTextHighlightOkColor()
+      };
+    }
+
+  public:
+    virtual const std::String& getText() const override { return this.resizableText.str(); }
+    virtual i32 getTextLength() const override { return this.resizableText.getTextLength(); }
+
+  protected:
+    bool dragged = false;
+    i32 mouseDownIndex = 0;
+    bool mouseIsInside = false;
+
+    struct LineCharMetadata {
+      std::Vector<usize> lineByteIndexes; // Byte index of beginning of each line
+      std::Vector<usize> lineCharIndexes; // Character index of beginning of each line
+      std::Vector<usize> lineLengths; // Lengths of lines, in characters
+    };
+
+    mutable std::Optional<LineCharMetadata> lineCharMetadataCache;
+
+    const LineCharMetadata& getLineCharMetadata() const
+    {
+      if (!this.lineCharMetadataCache.has_value())
+      {
+        LineCharMetadata& md = this.lineCharMetadataCache.emplace();
+        md.lineLengths.clear();
+        md.lineByteIndexes.clear();
+        md.lineCharIndexes.clear();
+        usize currentByteIndex = 0;
+        usize currentCharIndex = 0;
+        for (usize i = 0; i < this.resizableText.lines().size(); ++i)
+        {
+          const std::StringView& line = this.resizableText.lines()[i];
+
+          usize bytesGap = (line.data() - this.getText().data()) - currentByteIndex;
+          if (bytesGap != 0)
+          {
+              if constexpr (config::debug)
+              {
+                // Sometimes the line splitter will remove spaces/newline chars, but it shouldn't ever remove anything else
+                for (usize j = 0; j < bytesGap; j++)
+                  assert(::isspace(this.getText()[currentByteIndex + j]));
+              }
+              currentByteIndex += bytesGap;
+              currentCharIndex += bytesGap; // We know they are only whitespace, therefore 1-byte characters, so this is ok
+          }
+
+          md.lineByteIndexes.push_back(currentByteIndex);
+          md.lineCharIndexes.push_back(currentCharIndex);
+          usize lineCharLength = UTF8::length(line);
+          md.lineLengths.push_back(lineCharLength);
+          currentCharIndex += lineCharLength;
+          currentByteIndex += line.size();
+        }
+      }
+      return *this.lineCharMetadataCache;
+    }
+
+    struct LinePixelMetadata {
+      i32 widestLineWidth;
+      std::Vector<i32> lineWidths;
+    };
+
+    mutable std::Optional<LinePixelMetadata> linePixelMetadataCache;
+
+    const LinePixelMetadata& getLinePixelMetadata() const
+    {
+      if (!this.linePixelMetadataCache.has_value())
+      {
+        LinePixelMetadata& md = this.linePixelMetadataCache.emplace();
+        md.widestLineWidth = 0;
+        md.lineWidths.clear();
+        for (usize i = 0; i < this.resizableText.lines().size(); ++i)
+        {
+          i32 lineWidth = this.getLineWidth(i32(i), std::Limits<i32>::max());
+          md.lineWidths.push_back(lineWidth);
+          if (lineWidth > md.widestLineWidth)
+            md.widestLineWidth = lineWidth;
+        }
+      }
+      return *this.linePixelMetadataCache;
+    }
+
+    i32 caretCharIndex = 0;
+    mutable std::Optional<Point> caretCharPositionCache;
+    mutable std::Optional<Point> caretPixelPositionCache;
+
+    Point getCaretCharPosition() const
+    {
+      if (!this.caretCharPositionCache.has_value())
+      {
+        this.caretCharPositionCache.emplace(this.charPositionFromIndex(this.caretCharIndex));
+      }
+
+      return *this.caretCharPositionCache;
+    }
+
+    Point getCaretPixelPosition() const
+    {
+      if (!this.caretPixelPositionCache.has_value())
+      {
+        Point cpos = this.getCaretCharPosition();
+        i32 x = this.getHorizontalOffset() + this.getLineOffset(cpos.y) +
+          this.getLineWidth(cpos.y, cpos.x);
+        i32 y = this.getVerticalOffset() + (cpos.y * this.getLineHeight());
+        this.caretPixelPositionCache.emplace(x, y);
+      }
+      return *this.caretPixelPositionCache;
+    }
+
+    i32 arrowUpAndDownTemporaryXValue = -1;
+    i32 rememberedVerticalPosition = -1;
+
+    bool wordWrap = false;
+    HorizontalAlign lastAlign = HorizontalAlign::Left;
+
+    ScrollPolicy hScrollPolicy = ScrollPolicy::Auto;
+    ScrollPolicy vScrollPolicy = ScrollPolicy::Auto;
+    HorizontalScrollBar hScrollBar;
+    VerticalScrollBar vScrollBar;
+
+  public:
+    KeyboardInputBlockerBase* keyboardInputBlocker = nullptr;
+  protected:
+    KeyboardInputBlockType keyboardBlockType = KeyboardInputBlockType::AlphaNumerical;
+
+    Point selectionIndexes, stashedSelectionIndexes;
+    bool selectable = true;
+    bool readOnly = false;
+    mutable std::Optional<std::Vector<std::Pair<Point, Point>>> selectionRectanglesCache;
+
+    const std::Vector<std::Pair<Point, Point>>& getSelectionRectangles() const
+    {
+      if (!this.selectionRectanglesCache.has_value())
+      {
+        std::Vector<std::Pair<Point, Point>>& rectangles = this.selectionRectanglesCache.emplace();
+
+        i32 startIndex = this.selectionIndexes.x;
+        i32 endIndex = this.selectionIndexes.y;
+        if (startIndex != 0 || endIndex != 0)
+        {
+          startIndex = std::max(0, startIndex);
+          endIndex = std::min(endIndex, i32(UTF8::length(this.getText())));
+
+          // only highlight the selection lines that are visible
+          i32 visibleStart = this.getVisibleLineStart();
+          i32 visibleEnd = visibleStart + this.getVisibleLineCount();
+
+          Point startColRow = this.charPositionFromIndex(startIndex);
+          Point endColRow = this.charPositionFromIndex(endIndex);
+
+          i32 rowBegin = visibleStart > startColRow.y ? visibleStart : startColRow.y;
+          i32 rowEnd = visibleEnd < endColRow.y ? visibleEnd : endColRow.y;
+
+          for (i32 row = rowBegin; row <= rowEnd; row++)
+          {
+            i32 startColumnForThisRow = 0;
+            if (row == startColRow.y)
+              startColumnForThisRow = startColRow.x;
+
+            i32 endColumnForThisRow = i32(UTF8::length(this.resizableText.lines()[row]));
+            if (row == endColRow.y)
+              endColumnForThisRow = endColRow.x;
+
+            i32 selectLeft = this.getLineWidth(row, startColumnForThisRow);
+            i32 selectRight = this.getLineWidth(row, endColumnForThisRow);
+
+            Point topLeft(selectLeft + this.getLineOffset(row), this.getLineHeight() * row);
+            Point widthHeight(selectRight - selectLeft, this.getLineHeight());
+
+            rectangles.emplace_back(topLeft, widthHeight);
+          }
+        }
+      }
+      return *this.selectionRectanglesCache;
+    }
+
+    bool filterNewlinesInPaste = false;
+    usize maxLength = static_cast<usize>(std::Limits<i32>::max());
+  public:
+    static TextBoxStyle defaultStyle;
+    TextBoxStyle style;
+  protected:
+    ResizableText resizableText;
+    Rectangle textClippingRect;
+
+    void validate()
+    {
+      if (!this.boxLayoutIsValid)
+      {
+        this.updateScrollBars();
+        this.boxLayoutIsValid = true;
+      }
+      // Scrolling to the caret is deferred so that focusGained()
+      // can indicate that it wants to do so without immediately changing the scroll position,
+      // which would mess up the calculation of which position was clicked on when handling mousedown events.
+      if (this.scrollToCaretDesired)
+      {
+        this.scrollToCaretDesired = false;
+        this.scrollToCaret();
+      }
+    }
+
+    bool boxLayoutIsValid = false; // Are cached values relating to the box valid?
+    bool scrollToCaretDesired = false; // Should validate() scroll to caret?
+  public:
+    bool focusOnNextLogic = false;
+    bool confirmOnEnter = false; // shift enter should make normal enter then
+  };
+}
+
+namespace agui
+{
+  TextBoxStyle TextBox::defaultStyle;
+}

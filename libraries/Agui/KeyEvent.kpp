@@ -1,0 +1,116 @@
+namespace agui
+{
+  /** Raw key identifiers from the back end, passed through untouched (raylib's KeyboardKey for ours). */
+  using BackendKeycode = u32;
+  using BackendScancode = u32;
+
+  class KeyEvent
+  {
+  public:
+    enum KeyboardEventEnum
+    {
+      KEY_DOWN,
+      KEY_UP,
+      KEY_REPEAT
+    };
+
+    KeyEvent() = default;
+    KeyEvent(Widget* source, KeyEnum key)
+      : unichar(key)
+      , extKey(ExtendedKeyEnum::EXT_KEY_NONE)
+      , key(key)
+      , source(source)
+    {}
+    KeyEvent(Widget* source, ExtendedKeyEnum key)
+      : extKey(key)
+      , source(source)
+    {}
+    /** The unichar is a UTF32 code point.*/
+    KeyEvent(KeyEnum key,
+             ExtendedKeyEnum extKey,
+             BackendKeycode keyCode,
+             BackendScancode scanCode,
+             u32 unichar,
+             f64 timeStamp,
+             bool isAlt,
+             bool isControl,
+             bool isShift,
+             bool isMeta,
+             Widget* source = nullptr,
+             bool handled = false)
+      : unichar(unichar)
+      , timeStamp(timeStamp)
+      , keyCode(keyCode)
+      , scanCode(scanCode)
+      , extKey(extKey)
+      , key(key)
+      , isAlt(isAlt)
+      , isControl(isControl)
+      , isShift(isShift)
+      , isMeta(isMeta)
+      , handled(handled)
+      , source(source)
+    {}
+    bool alt() const { return this.isAlt; } /**< @return True if alt was pressed when the event occurred. */
+    bool control() const { return this.isControl; } /**< @return True if control was pressed when the event occurred. */
+    bool shift() const { return this.isShift; } /**< @return True if shift was pressed when the event occurred. */
+    bool meta() const { return this.isMeta; } /**< @return True if meta was pressed when the event occurred. */
+
+    bool metaOrControl() const
+    {
+      return this.isControl;
+    } /**< @return True if meta (on macOS) or control (elsewhere) was pressed. */
+
+    bool optionOrControl() const
+    {
+      return this.isControl;
+    } /**< @return True if option (on macOS) or control (elsewhere) was pressed. */
+
+    /** Consumes the event. When an event is consumed, it allows the listeners to make decisions based on this. */
+    void consume() { this.handled = true; }
+    bool isConsumed() const { return this.handled; }
+    /** @return The number of bytes this character occupies (from 1 to 4 bytes). */
+    usize getUtf8Length() const { return UTF8::getUnicharLength(this.unichar); }
+
+    /** @return The character as a std::String since UTF8 characters can be more than 1 byte. */
+    std::String getUtf8String() const
+    {
+      char b[5];
+      usize sz = UTF8::encodeUtf8(b, this.unichar);
+      b[sz] = 0;
+      return std::String(b);
+    }
+
+    /** @return How much time the application had been running when the event occurred.*/
+    f64 getTimeStamp() const { return this.timeStamp; }
+    /** @return The key code specific to the back end. */
+    BackendKeycode getBackendKeycode() const { return this.keyCode; }
+    /** @return The scancode specific to the back end. */
+    BackendScancode getBackendScancode() const { return this.scanCode; }
+    /** @return The UTF32 code point for this key event. */
+    u32 getUnichar() const { return this.unichar; }
+
+    /** @return The modifier flags specific to the back end. */
+    ExtendedKeyEnum getExtendedKey() const
+    {
+      return this.extKey;
+    } // @return The extended key pressed or EXT_KEY_NONE if no extended key was pressed.
+
+    KeyEnum getKey() const { return this.key; } // @return The ascii key pressed or KEY_NONE if no ascii key was pressed.
+    Widget* getSourceWidget() const { return this.source; }
+  private:
+    u32 unichar = 0;
+    f64 timeStamp = 0;
+    BackendKeycode keyCode = 0;
+    BackendScancode scanCode = 0;
+    ExtendedKeyEnum extKey;
+    KeyEnum key = KEY_NONE;
+    bool isAlt = false;
+    bool isControl = false;
+    bool isShift = false;
+    bool isMeta = false;
+    bool handled = false;
+
+    Widget* source;
+  };
+}

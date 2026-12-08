@@ -1,0 +1,563 @@
+namespace agui
+{
+  class Frame : public Widget
+  {
+  public:
+    implicit Frame(GuiDirection direction, const FrameStyle* parentStyle = nullptr)
+      : Frame(direction, parentStyle, "")
+    {}
+    Frame(GuiDirection direction, const FrameStyle* parentStyle, const std::String& title);
+    Frame(GuiDirection direction, const std::String& title)
+      : Frame(direction, nullptr, title)
+    {}
+    virtual ~Frame() = default;
+
+    Frame& operator<<(const Pusher&)
+    {
+      EmptyWidget* pusher = new EmptyWidget();
+      pusher->style.setHorizontallyStretchable();
+      this.add(pusher);
+      pusher->autoDestructWhenRemovedFromParent();
+      return this;
+    }
+
+    Frame& operator<<(const VerticalPusher& pusher) { Widget::operator<<(pusher); return this; }
+    Frame& operator<<(Widget& other) { this.add(&other); return this; }
+    Frame& operator<<(Widget* other) { this.add(other); return this; }
+    template<class T> requires std::isBaseOf<Widget, T>
+    Frame& operator<<(std::UniquePtr<T>& other) { this.add(other.get()); return this; }
+    Frame& operator<<(const Empty& empty) { Widget::operator<<(empty); return this; }
+    Frame& operator<<(const HorizontalPusher& hPusher) { Widget::operator<<(hPusher); return this; }
+    virtual Style* getStyle() override { return &this.style; }
+
+    /** Flags the content pane's public chilagXen in addition to its Frame children. */
+    virtual void flagAllChildrenForDestruction() override
+    {
+      Widget::flagAllChildrenForDestruction();
+      this.getContentHolder()->flagAllChildrenForDestruction();
+    }
+
+    virtual Widget* getContentHolder() { return this.layout; }
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      super::setSize(width, height, setSizeInfo);
+      this.resizeContainer(setSizeInfo);
+      this.updateHeaderFlowSizeAndLocation();
+    }
+
+    virtual i32 maximumVerticalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return 0;
+      i32 maximumSquashSizeLimit = std::max(0, this.getHeight() - this.style.getMinimalHeight());
+      return std::min(maximumSquashSizeLimit,  this.layout->maximumVerticalSquashSize());
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      if (this.style.isHorizontallySquashable() == StretchRule::Off)
+        return 0;
+      i32 maximumSquashSizeLimit = std::max(0, this.getWidth() - this.style.getMinimalWidth());
+      return std::min(maximumSquashSizeLimit, this.layout->maximumHorizontalSquashSize());
+    }
+
+    virtual bool shouldClipRendering() const override { return false; }
+
+    virtual Widget& dontShrinkInReactionToSetSize() override
+    {
+      super::dontShrinkInReactionToSetSize();
+      this.layout->dontShrinkInReactionToSetSize();
+      return this;
+    }
+
+    virtual void reapplySubStyles() override
+    {
+      this.layout->getStyle()->setParent(this.direction == GuiDirection::Horizontal ?
+                                         static_cast<const Style*>(this.style.getHorizontalFlowStyle()) :
+                                         static_cast<const Style*>(this.style.getVerticalFlowStyle()));
+      this.headerFlow.style.setParent(this.style.getHeaderFlowStyle());
+      this.filler.style.setParent(this.style.getHeaderFillerStyle());
+      this.title.style.setParent(this.style.getTitleStyle());
+      this.updateHeaderFillerVisibility();
+    }
+
+    virtual bool empty() const override { return this.layout->empty(); }
+    virtual void add(Widget* widget) override { this.layout->add(widget); }
+
+    void addBefore(Widget* toAdd, const Widget* before)
+    {
+      auto it = std::find(this.layout->begin(), this.layout->end(), before);
+      assert(it != this.layout->end());
+      this.insert(toAdd, std::distance(this.layout->getChildren().data(), &*it));
+    }
+
+    virtual void insert(Widget* widget, u32 index) override { this.layout->insert(widget, index); }
+    virtual void addFront(Widget* widget) override { this.layout->addFront(widget); }
+
+    virtual void remove(Widget* widget, KeepWidgetAlive keepWidgetAlive = KeepWidgetAlive::False) override
+    {
+      if (this.layout->containsChildWidget(widget))
+        this.layout->remove(widget, keepWidgetAlive);
+      else
+        Widget::remove(widget, keepWidgetAlive);
+    }
+
+    virtual void swapChildren(usize index1, usize index2) override { this.layout->swapChildren(index1, index2); }
+
+    virtual void resizeToContents() override
+    {
+      i32 topPartHeight = this.getTopPartHeight();
+      this.layout->setLocation(0, topPartHeight);
+
+      if (this.layout->isVisible())
+        this.setContentSizeInternal(std::max(std::max(this.layout->getWidth(), this.requiredTopPartWidth()), this.style.getNaturalWidth() - this.getHorizontalPaddings()),
+                                    std::max(this.layout->getHeight() + topPartHeight, this.style.getNaturalHeight() - this.getVerticalPaddings()));
+      else
+        this.setContentSizeInternal(std::max(this.requiredTopPartWidth(), this.style.getNaturalWidth() - this.getHorizontalPaddings()),
+                                    std::max(topPartHeight, this.style.getNaturalHeight() - this.getVerticalPaddings()));
+      Dimension contentSize = this.getContentSize();
+      contentSize.height -= topPartHeight;
+
+      // limited by the style max width/height
+      if (contentSize != this.layout->getSize() && this.layout->isVisible())
+      {
+        i32 originalWidth = this.layout->getWidth();
+        i32 originalHeight = this.layout->getHeight();
+        SetSizeInfo setSizeInfo(Change::Nothing, Change::Nothing);
+        i32 targetWidth = this.layout->getWidth();
+        i32 targetHeight = this.layout->getHeight();
+
+        if (contentSize.width > this.layout->getWidth())
+        {
+          if (this.layout->isHorizontallyStretchable())
+          {
+            setSizeInfo.horizontal = Change::Stretching;
+            targetWidth = contentSize.width;
+          }
+        }
+        else if (contentSize.width < this.layout->getWidth())
+        {
+          setSizeInfo.horizontal = Change::Squashing;
+          targetWidth = contentSize.width;
+        }
+
+        if (contentSize.height > this.layout->getHeight())
+        {
+          if (this.layout->isVerticallyStretchable())
+          {
+            setSizeInfo.vertical = Change::Stretching;
+            targetHeight = contentSize.height;
+          }
+        }
+        else if (contentSize.height < this.layout->getHeight())
+        {
+          setSizeInfo.vertical = Change::Squashing;
+          targetHeight = contentSize.height;
+        }
+        if (this.layout->getSize() != Dimension(targetWidth, targetHeight))
+          this.layout->setSize(targetWidth, targetHeight, setSizeInfo);
+
+        if (this.layout->getWidth() != originalWidth ||
+            this.layout->getHeight() != originalHeight)
+        {
+          i32 desiredWidth = std::max(this.layout->getWidth(), this.style.getNaturalWidth() - this.getHorizontalPaddings());
+          i32 desiredHeight = std::max(this.layout->getHeight() + topPartHeight, this.style.getNaturalHeight() - this.getVerticalPaddings());
+          this.setContentSizeInternal(std::max(desiredWidth, this.requiredTopPartWidth()), desiredHeight);
+        }
+        i32 x = 0, y = this.getTopPartHeight();
+
+        agui::HorizontalAlign horizontalAlign = this.style.getHorizontalAlign();
+        if (horizontalAlign != agui::HorizontalAlign::Left)
+        {
+          i32 extraHorizontalSize = this.getContentSize().width - this.getContentHolder()->getWidth();
+          if (extraHorizontalSize > 0)
+            if (horizontalAlign == agui::HorizontalAlign::Right)
+              x = this.getContentSize().width - this.getContentHolder()->getWidth();
+            else if (horizontalAlign == agui::HorizontalAlign::Center)
+              x = (this.getContentSize().width - this.getContentHolder()->getWidth()) / 2;
+        }
+
+        agui::VerticalAlign verticalAlign = this.style.getVerticalAlign();
+        if (verticalAlign != agui::VerticalAlign::Top)
+        {
+          i32 extraVerticalSize = this.getContentSize().height - this.getContentHolder()->getHeight() - y;
+          if (extraVerticalSize > 0)
+            if (verticalAlign == agui::VerticalAlign::Bottom)
+              y = this.getContentSize().height - this.getContentHolder()->getHeight();
+            else if (verticalAlign == agui::VerticalAlign::Center)
+              y = (this.getContentSize().height - this.getContentHolder()->getHeight()) / 2;
+        }
+        if (this.getContentHolder()->getLocation() != agui::Point(x, y))
+          this.getContentHolder()->setLocation(x, y);
+      }
+      this.updateHeaderFlowSizeAndLocation();
+    }
+
+    virtual i32 getTopBorder() const override
+    {
+      i32 result = 0;
+      if (const ElementImageSet* elementImageSet = this.style.getGraphicalSet())
+        if (elementImageSet->base.drawType == ElementImageSet::Layer::DrawType::Inner)
+          result += this.getBorderImageSet()->getTopBorder();
+      if (const BorderImageSet* borderImageSet = this.style.getBorder())
+        if (borderImageSet->isSet)
+          result += borderImageSet->lineWidth;
+      return result;
+    }
+
+    virtual i32 getRightBorder() const override
+    {
+      i32 result = 0;
+      if (const ElementImageSet* elementImageSet = this.style.getGraphicalSet())
+        if (elementImageSet->base.drawType == ElementImageSet::Layer::DrawType::Inner)
+          result += this.getBorderImageSet()->getRightBorder();
+      if (const BorderImageSet* borderImageSet = this.style.getBorder())
+        if (borderImageSet->isSet)
+          result += borderImageSet->lineWidth;
+      return result;
+    }
+
+    virtual i32 getBottomBorder() const override
+    {
+      i32 result = 0;
+      if (const ElementImageSet* elementImageSet = this.style.getGraphicalSet())
+        if (elementImageSet->base.drawType == ElementImageSet::Layer::DrawType::Inner)
+          result += this.getBorderImageSet()->getBottomBorder();
+      if (const BorderImageSet* borderImageSet = this.style.getBorder())
+        if (borderImageSet->isSet)
+          result += borderImageSet->lineWidth;
+      return result;
+    }
+
+    virtual i32 getLeftBorder() const override
+    {
+      i32 result = 0;
+      if (const ElementImageSet* elementImageSet = this.style.getGraphicalSet())
+        if (elementImageSet->base.drawType == ElementImageSet::Layer::DrawType::Inner)
+          result += this.getBorderImageSet()->getLeftBorder();
+      if (const BorderImageSet* borderImageSet = this.style.getBorder())
+        if (borderImageSet->isSet)
+          result += borderImageSet->lineWidth;
+      return result;
+    }
+
+    Frame& stretchHorizontally() { Widget::stretchHorizontally(); this.layout->stretchHorizontally(); return this; } // to keep the Frame return type
+    Frame& stretchVertically() { Widget::stretchVertically(); this.layout->stretchVertically(); return this; } // to keep the Frame return type
+    Frame& setHorizontalAlign(agui::HorizontalAlign align) { Widget::setHorizontalAlign(align); this.layout->setHorizontalAlign(align); return this; }
+    Frame& setVerticalAlign(agui::VerticalAlign align) { Widget::setVerticalAlign(align); this.layout->setVerticalAlign(align); return this; }
+
+    virtual void displaySizeChanged() override
+    {
+      super::displaySizeChanged();
+      this.updateFillerRightMargin();
+    }
+
+    virtual const ElementImageSet* getBorderImageSet() const override { return this.style.getGraphicalSet(); }
+
+    virtual TransparentValue isTransparent() const override
+    {
+      return (this.style.getGraphicalSet()->base.type == ElementImageSet::Layer::Type::None || this.forceTransparent) ? TransparentValue::DependsOnChildren : TransparentValue::No;
+    }
+
+    virtual void clear() override { this.layout->clear(); }
+
+    void addToHeaderFlow(Widget* widget)
+    {
+      this.headerFlow << widget;
+      this.updateHeaderFlowVisibility();
+      this.updateFillerRightMargin();
+    }
+
+    void addToHeaderFlow(Pusher) { this.headerFlow << agui::pusher; }
+
+    void addToHeaderFlowLeft(Widget* widget)
+    {
+      this.headerFlow.insert(widget, 1); // behind title label
+      this.updateHeaderFlowVisibility();
+    }
+
+    void addToHeaderFlowBeforeLast(Widget* widget)
+    {
+      this.headerFlow.insert(widget, this.headerFlow.getChildCount() - 1);
+      this.updateHeaderFlowVisibility();
+    }
+
+    void updateHeaderFillerVisibility() { this.filler.setVisible(this.style.getUseHeaderFiller()); }
+
+    virtual void setText(const std::String& text) override
+    {
+      super::setText(text);
+      this.title.setText(text);
+      this.updateHeaderFlowVisibility();
+    }
+
+    virtual void setText(std::String&& text) override
+    {
+      super::setText(text);
+      this.title.setText(std::move(text));
+      this.updateHeaderFlowVisibility();
+    }
+
+    virtual Frame& setDragTarget(Window* dragTarget)
+    {
+      this.dragTarget = dragTarget;
+      if (this.style.getDragByTitle())
+        this.title.setDragTarget(dragTarget);
+      else
+        this.title.setDragTarget(nullptr);
+      this.filler.setDragTarget(dragTarget);
+      this.headerFlow.setDragTarget(dragTarget);
+      return this;
+    } // Sets whether or not dragging the the frame will result in moving the Frame.
+
+    virtual Window* getDragTarget() override
+    {
+      if (this.dragTarget == nullptr)
+        return nullptr;
+      Window* window = dynamic_cast<Window*>(&this);
+      if (this.dragTarget == window)
+        return window;
+      return this.dragTarget->getDragTarget();
+    }
+
+    virtual const Window* getDragTarget() const override
+    {
+      if (this.dragTarget == nullptr)
+        return nullptr;
+      const Window* window = dynamic_cast<const Window*>(&this);
+      if (this.dragTarget == window)
+        return window;
+      return this.dragTarget->getDragTarget();
+    }
+
+    virtual void setSpacing(i32 spacing)
+    {
+      if (this.direction == GuiDirection::Horizontal)
+        static_cast<agui::HorizontalFlow*>(this.layout)->style.setHorizontalSpacing(spacing);
+      else
+        static_cast<agui::VerticalFlow*>(this.layout)->style.setVerticalSpacing(spacing);
+    } // sets vertical or horizontal spacing depending on direction
+
+    VerticalFlow* getVerticalFlow()
+    {
+      return this.direction == GuiDirection::Vertical ? static_cast<VerticalFlow*>(this.layout) : nullptr;
+    }
+
+    HorizontalFlow* getHorizontalFlow()
+    {
+      return this.direction == GuiDirection::Horizontal ? static_cast<HorizontalFlow*>(this.layout) : nullptr;
+    }
+
+    HorizontalFlow* getHeaderFillerFlow() { return &this.headerFlow; }
+    Filler* getFiller() { return &this.filler; }
+
+  protected:
+    virtual void paintBackgroundShadow(const PaintEvent&, const Point& absolutePosition) override;
+    virtual void paintBackground(const PaintEvent&, const Point& absolutePosition) override;
+
+    virtual void paintBackgroundGlow(const PaintEvent& paintEvent, const Point& absolutePosition) override
+    {
+      if (paintEvent.graphics()->glowView)
+        this.style.getGraphicalSet()->glow.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void recursivePaintChildrenInternal(bool enabled, Graphics* graphicsContext, const Point& absolutePosition) override
+    {
+      if (enabled)
+        enabled = this.isEnabled();
+
+      graphicsContext->setOffset(absolutePosition);
+      if (graphicsContext->pushClippingRect(&this, this.getSizeRectangle()))
+      {
+        this.paint(PaintEvent(enabled, graphicsContext), absolutePosition);
+        if (this.isInset())
+          graphicsContext->pushClippingRect(&this, this.getSizeRectangle(), true, &absolutePosition);
+
+        // shadow of this frame is drawn later to draw over content in the case of inset
+        this.recursivePaintShadows(enabled, graphicsContext, absolutePosition, true, false /* includeThis*/);
+
+        const i32 leftPadding = this.getLeftPadding();
+        const i32 topPadding = this.getTopPadding();
+
+        for (Widget* widget : this.getPrivateChildren())
+          if (widget->isVisible() && widget->shouldRender())
+            widget->recursivePaintChildren(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), leftPadding, topPadding));
+
+        drawCulledChildren(this, graphicsContext, absolutePosition, leftPadding, topPadding, [&](Widget* widget) { widget->recursivePaintChildren(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), leftPadding, topPadding)); });
+
+        graphicsContext->setOffset(absolutePosition);
+        this.paintBackgroundShadow(PaintEvent(enabled, graphicsContext), absolutePosition);
+        if (this.isInset())
+          graphicsContext->popClippingRect();
+      }
+      graphicsContext->popClippingRect();
+      this.recursivePaintGlows(enabled, graphicsContext, absolutePosition, true);
+    }
+
+  public:
+    virtual void recursivePaintShadows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame = false, bool includeThis = true) override
+    {
+      if (forceInFrame)
+        super::recursivePaintShadows(enabled, graphicsContext, absolutePosition, forceInFrame, includeThis);
+    }
+
+    virtual void recursivePaintGlows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame = false, bool includeThis = true) override
+    {
+      if (forceInFrame)
+        super::recursivePaintGlows(enabled, graphicsContext, absolutePosition, forceInFrame, includeThis);
+    }
+
+  protected:
+
+    virtual void resizeContainer(SetSizeInfo setSizeInfo)
+    {
+      i32 topPartHeight = this.getTopPartHeight();
+      this.layout->setLocation(0, topPartHeight);
+      i32 oldContentHeight = this.getContentSize().height - topPartHeight;
+      i32 oldContentWidth = this.getContentSize().width;
+      this.layout->setSize(oldContentWidth, oldContentHeight, setSizeInfo);
+
+      if (oldContentHeight > this.layout->getHeight() &&
+          (this.canShrink(setSizeInfo.reactionToSetSize) || setSizeInfo.vertical == Change::Nothing))  // content is smaller than required, make this also smaller, but not smaller than natural height
+        super::setSize(this.getWidth(), Math::max(this.layout->getHeight() + topPartHeight + this.getVerticalPaddings(), this.style.getNaturalHeight()), setSizeInfo);
+      else if (oldContentHeight < this.layout->getHeight())
+        super::setSize(this.getWidth(), this.layout->getHeight() + topPartHeight + this.getVerticalPaddings(), setSizeInfo); // result size is bigger, just enlarge this
+
+      if (oldContentWidth > this.layout->getWidth() && this.canShrink(setSizeInfo.reactionToSetSize)) // content is smaller than required, make this also smaller, but not smaller than natural width
+        super::setSize(Math::max(this.layout->getWidth() + this.getHorizontalPaddings(), this.style.getNaturalWidth()), this.getHeight(), setSizeInfo);
+      else if (oldContentWidth < this.layout->getWidth())
+        super::setSize(this.layout->getWidth() + this.getHorizontalPaddings(), this.getHeight(), setSizeInfo); // result width is bigger, just enlarge this
+    }
+
+    void updateHeaderFlowSizeAndLocation()
+    {
+      i32 headerHeight = 0;
+      if (this.title.getTextLength() > 0)
+        headerHeight = this.title.style.getFont()->getLineHeight() + this.title.style.getTopPadding() + this.title.style.getBottomPadding();
+      else
+        headerHeight = this.headerFlow.getHeight();
+      this.headerFlow.setSize(this.getContentWidth(), headerHeight);
+      this.headerFlow.setLocation(0, 0);
+    }
+
+    i32 getTopPartHeight() const { return this.headerFlow.isVisible() ? this.headerFlow.getHeight() : 0; }
+
+  private:
+    void updateFillerRightMargin()
+    {
+      if (!this.headerFlow.getChildren().empty() &&
+          this.headerFlow.getChildren().back() != &this.filler)
+        this.filler.style.setRightMargin(Gui::scale * Frame::EXTRA_RIGHT_MARGIN_WHEN_SOMETHING_IS_NEXT_TO_FILLER);
+    }
+
+    i32 requiredTopPartWidth() { return this.headerFlow.getWidth(); }
+
+    void updateHeaderFlowVisibility()
+    {
+      this.headerFlow.setVisible(!this.title.getText().empty() || this.headerFlow.getChildCount() > 2);
+    }
+
+  public:
+    static FrameStyle defaultStyle;
+
+    FrameStyle style;
+    agui::Layout* layout;
+
+  private:
+    GuiDirection direction;
+    Window* dragTarget = nullptr;
+  protected:
+    HorizontalFlow headerFlow;
+    Filler filler;
+    static const i32 EXTRA_RIGHT_MARGIN_WHEN_SOMETHING_IS_NEXT_TO_FILLER = 4;
+  public:
+    Label title;
+    bool forceTransparent = false;
+  };
+}
+
+namespace agui
+{
+  FrameStyle Frame::defaultStyle;
+
+  Frame::Frame(GuiDirection direction, const agui::FrameStyle* parentStyle, const std::String& title)
+    : style(&this, parentStyle == nullptr ? &agui::Frame::defaultStyle : parentStyle)
+    , layout(direction == GuiDirection::Horizontal ?
+             static_cast<agui::Layout*>(new agui::HorizontalFlow(parentStyle == nullptr
+                                                                 ? &agui::HorizontalFlow::defaultStyle
+                                                                 : parentStyle->getHorizontalFlowStyle())) :
+             static_cast<agui::Layout*>(new agui::VerticalFlow(parentStyle == nullptr
+                                                               ? &agui::VerticalFlow::defaultStyle
+                                                               : parentStyle->getVerticalFlowStyle())))
+    , direction(direction)
+    , headerFlow(this.style.getHeaderFlowStyle())
+    , filler(this.style.getHeaderFillerStyle())
+    , title(this.style.getTitleStyle())
+  {
+    this.layout->autoDestructWhenRemovedFromParent();
+    this.addPrivateChild(this.layout);
+
+    this.title.style.setHorizontallySquashable(true);
+    this.title.style.setVerticallyStretchable(true);
+    this.title.setText(title);
+    this.headerFlow << this.title;
+    this.headerFlow << this.filler;
+
+    this.updateHeaderFillerVisibility();
+
+    Widget::add(&this.headerFlow);
+    this.headerFlow.style.setVerticallyStretchable(agui::StretchRule::Off);
+    this.updateHeaderFlowVisibility();
+    this.shrinkInReactionToSetSize();
+  }
+
+  void Frame::paintBackgroundShadow(const PaintEvent& paintEvent, const agui::Point& absolutePosition)
+  {
+    if (!this.style.usesBorder() && paintEvent.graphics()->shadowView)
+      this.style.getGraphicalSet()->shadow.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+  }
+
+  void Frame::paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition)
+  {
+    this.style.getGraphicalSet()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    if (this.style.getHeaderBackground())
+    {
+      i32 topSize = this.getTopPadding() - this.getTopBorder() + this.getTopPartHeight();
+      this.style.getHeaderBackground()->base.draw(paintEvent,
+                                                  Rectangle(this.getLeftBorder(),
+                                                            this.getTopBorder(),
+                                                            this.getWidth() - this.getRightBorder() - this.getLeftBorder(),
+                                                            topSize), absolutePosition);
+      i32 footerSize = this.getBottomPadding() - this.getBottomBorder();
+      this.style.getHeaderBackground()->base.draw(paintEvent,
+                                                  Rectangle(this.getLeftBorder(),
+                                                            this.getHeight() - footerSize - this.getBottomBorder(),
+                                                            this.getWidth() - this.getRightBorder() - this.getLeftBorder(),
+                                                            footerSize), absolutePosition);
+      i32 leftSize = this.getLeftPadding() - this.getLeftBorder();
+      this.style.getHeaderBackground()->base.draw(paintEvent,
+                                                  Rectangle(this.getLeftBorder(),
+                                                            this.getTopBorder(),
+                                                            leftSize,
+                                                            this.getHeight() - this.getBottomBorder() - this.getTopBorder()), absolutePosition);
+      i32 rightSize = this.getRightPadding() - this.getRightBorder();
+      this.style.getHeaderBackground()->base.draw(paintEvent,
+                                                  Rectangle(this.getWidth() - rightSize - this.getRightBorder(),
+                                                            this.getTopBorder(),
+                                                            rightSize,
+                                                            this.getHeight() - this.getBottomBorder() - this.getTopBorder()), absolutePosition);
+    }
+
+    if (!this.style.usesBorder() && !paintEvent.graphics()->debugView)
+      this.paintBackgroundGlow(paintEvent, absolutePosition);
+
+    if (this.style.usesBorder())
+      this.style.getBorder()->drawBorder(paintEvent, Point(0, 0), Dimension(this.getSizeRectangle().width, this.getSizeRectangle().height));
+
+    paintEvent.graphics()->pushClippingRect(&this, this.getSizeRectangle(), true);
+    if (const ElementImageSet* background = this.style.getBackgroundGraphicalSet())
+      background->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    paintEvent.graphics()->popClippingRect();
+  }
+}

@@ -1,0 +1,45 @@
+namespace agui
+{
+  class LineStyle : public Style
+  {
+  public:
+    LineStyle(const LineStyle* parent = nullptr)
+      : LineStyle(nullptr, parent)
+    {}
+
+    LineStyle(Line* relatedWidget, const LineStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const LineStyle* getParent() const { return static_cast<const LineStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.borderImageSet && this.parent)
+        this.addStyleComment(result, "border", "redefined", this.propertyStatus(comparedWith, &LineStyle::borderImageSet));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.borderImageSet.reset();
+    }
+
+    const BorderImageSet* getBorder() const
+    {
+      const LineStyle* style = &this;
+      while (!style->borderImageSet && style->parent)
+        style = static_cast<const LineStyle*>(style->parent);
+      return style->borderImageSet.get();
+    }
+
+    void setBorder(const BorderImageSet& borderImageSet) { this.borderImageSet.reset(new BorderImageSet(borderImageSet)); }
+
+  private:
+    std::UniquePtr<BorderImageSet> borderImageSet;
+  };
+}

@@ -1,0 +1,40 @@
+namespace agui
+{
+  class VerticalFlowStyle : public Style
+  {
+  public:
+    VerticalFlowStyle(const VerticalFlowStyle* parent = nullptr)
+      : VerticalFlowStyle(nullptr, parent)
+    {
+      assert(!parent || dynamic_cast<const VerticalFlowStyle*>(parent));
+    }
+
+    VerticalFlowStyle(VerticalFlow* relatedWidget, const VerticalFlowStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const VerticalFlowStyle* getParent() const { return static_cast<const VerticalFlowStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.verticalSpacing)
+        this.addStyleComment(result, "vertical_spacing", toStringAsStd(*this.verticalSpacing), this.propertyStatus(comparedWith, &VerticalFlowStyle::verticalSpacing));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.verticalSpacing.reset();
+    }
+
+    i32 getVerticalSpacing() const { return this.getProperty(&VerticalFlowStyle::verticalSpacing); }
+    void setVerticalSpacing(i32 verticalSpacing) { this.verticalSpacing = verticalSpacing; }
+
+  private:
+    std::Optional<i32> verticalSpacing;
+  };
+}

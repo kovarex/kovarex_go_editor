@@ -1,0 +1,369 @@
+namespace agui
+{
+  class Label : public Widget
+  {
+  public:
+    using StyleType = LabelStyle;
+
+    implicit Label(const StyleType* parentStyle = &Label::defaultStyle)
+      : style(&this, parentStyle)
+      , resizableText(this.style.getFont(), this.style.getRichTextSetting())
+    {
+      this.shrinkInReactionToSetSize();
+    }
+
+    implicit Label(RichTextSetting richTextSetting, const StyleType* parentStyle = &Label::defaultStyle)
+      : Label(std::String(), richTextSetting, parentStyle)
+    {}
+    implicit Label(const std::String& text, const StyleType* parentStyle = &Label::defaultStyle)
+      : Label(std::String(text), parentStyle)
+    {}
+    Label(const std::String& text, RichTextSetting richTextSetting, const StyleType* parentStyle = &Label::defaultStyle)
+      : Label(std::String(text), richTextSetting, parentStyle)
+    {}
+
+    implicit Label(std::String&& text, const StyleType* parentStyle = &Label::defaultStyle)
+      : style(&this, parentStyle)
+      , resizableText(this.style.getFont(), this.style.getRichTextSetting())
+    {
+      this.setText(std::move(text));
+      this.shrinkInReactionToSetSize();
+    }
+
+    Label(std::String&& text, const StyleType* parentStyle, RichTextSetting richTextSetting)
+      : style(&this, parentStyle, richTextSetting)
+      , resizableText(this.style.getFont(), this.style.getRichTextSetting())
+    {
+      this.setText(std::move(text));
+      this.shrinkInReactionToSetSize();
+    }
+
+    Label(std::String&& text, RichTextSetting richTextSetting, const StyleType* parentStyle = &Label::defaultStyle)
+      : Label(std::move(text), parentStyle, richTextSetting)
+    {}
+    virtual ~Label() {}
+
+  private:
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point&) override { this.drawText(paintEvent); }
+
+    Color getTextColor()
+    {
+      if (!this.isEnabled())
+        return this.style.getDisabledFontColor();
+
+      if (!this.mouseIsOver)
+        return this.style.getFontColor();
+
+      if (this.getGui()->input->getInputMethod() == Input::PlayerInputMethod::GameController &&
+          this.style.getFontColor() == this.style.getHoveredFontColor() && //does not have a custom hover color
+          this.hasToolTipCreator())
+        return this.style.getGameControllerHoveredFontColor();
+
+      return this.style.getHoveredFontColor();
+    }
+
+    virtual void drawText(const PaintEvent& paintEvent)
+    {
+      const agui::Rectangle contentRectangle = this.getContentSizeAsRectangle();
+
+      // not force-clipping the label to avoid occasional clipping of the tag icons in some cases
+      paintEvent.graphics()->pushClippingRect(&this, contentRectangle, false);
+
+      const Rectangle area(0, 0, contentRectangle.width, contentRectangle.height);
+      Color color = this.getTextColor();
+
+      if (this.isParentHovered())
+        color = this.style.getParentHoveredColor();
+
+      if (this.isSingleLine())
+      {
+        ResizableText::drawTextArea(paintEvent.graphics(),
+                                    this.style.getFont(),
+                                    area,
+                                    color,
+                                    this.singleLineData,
+                                    this.style.getHorizontalAlign(),
+                                    this.style.getVerticalAlign(),
+                                    this.resizableText.getRichTextSetting(),
+                                    ResizableText::Ellipsis::False,
+                                    UnderlineText(this.style.isUnderlined()),
+                                    this.getHighlightColors());
+        if (this.style.isStrikethrough())
+          paintEvent.graphics()->drawFilledRectangle(Rectangle(Point(0, contentRectangle.height / 2), Dimension(contentRectangle.width, 2)),
+                                                               this.style.getFontColor());
+      }
+      else
+        ResizableText::drawTextArea(paintEvent.graphics(),
+                                    this.style.getFont(),
+                                    area,
+                                    color,
+                                    this.resizableText,
+                                    this.style.getHorizontalAlign(),
+                                    this.style.getVerticalAlign(),
+                                    UnderlineText(this.style.isUnderlined()),
+                                    this.getHighlightColors());
+
+      paintEvent.graphics()->popClippingRect();
+    }
+
+  public:
+    void updateLabel(bool reactionToSetSize)
+    {
+      if (this.isSingleLine())
+        ResizableText::singleMakeLines(this.style.getFont(),
+                                       this.getText(),
+                                       this.singleLineData,
+                                       reactionToSetSize ? this.getContentWidth() : std::Limits<i32>::max(),
+                                       this.resizableText.getRichTextSetting());
+      else
+        this.resizableText.refresh(this.style.getFont(),
+                                   reactionToSetSize ? this.getContentWidth() : std::Limits<i32>::max(),
+                                   std::Limits<i32>::max());
+    } // Updates the text of the label.
+
+    virtual Style* getStyle() override { return &this.style; }
+    Label& multiLine() { this.setSingleLine(false); return this; }
+    virtual void setSingleLine(bool singleLine) { this.style.setSingleLine(singleLine); }
+    virtual bool isSingleLine() const { return this.style.isSingleLine(); }
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      if (this.getText().empty() && this.canShrink(setSizeInfo.reactionToSetSize))
+        width = 0;
+      Widget::setSize(width, std::min(height, this.getRequiredHeight()), setSizeInfo);
+      if (width != 0)
+      {
+        this.updateLabel(true);
+        const i32 widestTextLine = this.getWidestTextLineWidth();
+        i32 desiredWidth = width;
+        if (widestTextLine + this.getHorizontalPaddings() < width && this.canShrink(setSizeInfo.reactionToSetSize))
+          desiredWidth = widestTextLine + this.getHorizontalPaddings();
+        if (setSizeInfo.vertical != Change::Squashing && !this.isVerticallyStretchable())
+          Widget::setSize(desiredWidth, this.getRequiredHeight());
+        else
+          Widget::setSize(desiredWidth, std::min(height, this.getRequiredHeight()));
+        this.sizeBeforeStretching.height = this.getHeight();
+      }
+    }
+
+    virtual void setText(const std::String& text) override
+    {
+      if (this.getText() != text)
+        this.setText(std::String(text));
+    }
+
+    virtual void setText(std::String&& text) override
+    {
+      if (this.getText() == text)
+        return;
+
+      this.resizableText.setString(std::move(text));
+      this.triggerResize();
+
+      if (this.isHorizontallyStretchable() || this.getText().empty())
+      {
+        Widget::setSize(0, 0);
+
+        // without minimal width/height, I don't really care the internal values being outdated in this case,
+        // as even if the outer resize doesn't come, the 0/0 size will cause it to not even render.
+        // But, if there is minimal width and minimal height, this widget will render and its internal data need to be updated.
+
+        // I'm not calling updateLabel always just as an optimisation, as when it is resizable and will be stretched later (typical case)
+        // the updateLabel will be called anyway, and since the text layouting is quite expensive operation, I don't want to do it
+        // needlessly
+        if (this.getWidth() > 0 && this.getHeight() > 0)
+          this.updateLabel(false /* reaction to set size*/);
+        return;
+      }
+      else
+        this.updateLabel(false /* reaction to set size*/);
+    }
+
+    void setText(const char*) = delete;
+
+    virtual void resizeToContents() override
+    {
+      // specifically asking for StretchRule::On as it is the only case when I wait for stretching from outside,
+      // unlike when the rule is set to StretchRule::StretchAndExpand.
+      if (this.style.isHorizontallyStretchable() == StretchRule::On || this.getText().empty())
+      {
+        i32 requiredHeight = this.isSingleLine() && !this.isVerticallyStretchable() ? this.getRequiredHeight() : 0;
+        Widget::setSize(0, requiredHeight, SetSizeInfo(ReactionToSetSize::False));
+        if (this.isSingleLine() && this.getWidth() > 0)
+          this.updateLabel(true);
+        return;
+      }
+      i32 requiredWidth = this.style.getFont()->getTextWidth(this.getText(), this.resizableText.getRichTextSetting()) + this.getHorizontalPaddings();
+      this.setSize(requiredWidth, this.getRequiredHeight(), SetSizeInfo(ReactionToSetSize::False));
+      if (this.isSingleLine() && this.getWidth() < requiredWidth)
+        this.updateLabel(true);
+    } // Resizes the Label to fit the caption text.
+
+    i32 getNumTextLines() const
+    {
+      if (this.isSingleLine())
+        return 1;
+
+      return i32(this.resizableText.lines().size());
+    }
+
+    i32 getRequiredWidth()
+    {
+      if (this.isHorizontallyStretchable())
+        return 0;
+      return std::max(this.getWidestTextLineWidth() + this.getHorizontalPaddings(), this.style.getMinimalWidth());
+    }
+
+    i32 getRequiredHeight()
+    {
+      if (this.isSingleLine())
+        return this.style.getFont()->getLineHeight() + this.getVerticalPaddings();
+
+      if (const RichTextData* richTextData = this.resizableText.getRichTextData())
+        return richTextData->lineHeight * this.getNumTextLines() + this.getVerticalPaddings();
+
+      return this.style.getFont()->getLineHeight() * this.getNumTextLines() + this.getVerticalPaddings();
+    }
+
+    i32 getWidestTextLineWidth() const
+    {
+      if (this.isSingleLine())
+        return this.style.getFont()->getTextWidth(this.singleLineData, this.resizableText.getRichTextSetting());
+
+      i32 longestTextLineWidth = 0;
+      for (usize i = 0; i < this.resizableText.lines().size(); i++)
+        longestTextLineWidth = std::max(longestTextLineWidth, this.resizableText.getRowWidth(i32(i)));
+
+      return longestTextLineWidth;
+    }
+
+    void setSizeToFit(std::StringView text)
+    {
+      if (this.style.isHorizontallyStretchable() != StretchRule::Off)
+        this.style.setMinimalWidth(Label::getWidthToFit(&this.style, text));
+      else
+        this.style.setConstantWidth(Label::getWidthToFit(&this.style, text));
+    }
+
+    static i32 getWidthToFit(const LabelStyle* labelStyle, std::StringView text)
+    {
+      const LabelStyle& style = labelStyle ? *labelStyle : Label::defaultStyle;
+      if (style.isHorizontallyStretchable() != StretchRule::Off)
+        return std::max(style.getMinimalWidth(),
+                        style.getFont()->getTextWidth(text, style.getRichTextSetting()) + style.getLeftPadding() + style.getRightPadding());
+      return std::max(style.getMinimalWidth(),
+                      style.getFont()->getTextWidth(text, style.getRichTextSetting()) + style.getLeftPadding() + style.getRightPadding());
+    }
+
+    void onRichTextSettingsChanged()
+    {
+      this.resizableText.setRichTextSetting(this.style.getRichTextSetting());
+      this.updateLabel(false /* reaction to set size*/);
+      this.triggerResize();
+    }
+
+    virtual void displaySizeChanged() override
+    {
+      super::displaySizeChanged();
+      this.resizableText.refresh();
+    }
+
+    virtual bool genericSearch(const LowercaseString& filter) override
+    {
+      if (StringMatcher::matchesSearchPattern(this.getText(), filter) == StringMatcherResult::NoMatch)
+      {
+        this.hideBySearch();
+        return false;
+      }
+      this.showBySearch();
+      return true;
+    }
+
+    virtual Window* getDragTarget() override
+    {
+      if (this.dragTarget)
+        return this.dragTarget->getDragTarget();
+      return nullptr;
+    }
+
+    virtual const Window* getDragTarget() const override
+    {
+      if (this.dragTarget)
+        return this.dragTarget->getDragTarget();
+      return nullptr;
+    }
+
+    virtual void setDragTarget(Window* dragTarget) { this.dragTarget = dragTarget; }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseDown(mouseEvent);
+      if (this.dragTarget)
+        return this.dragTarget->mouseDown(mouseEvent);
+      return false;
+    }
+
+    virtual bool mouseUp(const MouseEvent& mouseEvent) override
+    {
+      if (this.dragTarget)
+        return this.dragTarget->mouseUp(mouseEvent);
+      return false;
+    }
+
+    virtual bool mouseDrag(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseDrag(mouseEvent);
+      if (this.dragTarget)
+        return this.dragTarget->mouseDrag(mouseEvent);
+      return false;
+    }
+
+    virtual bool mouseEnter(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseEnter(mouseEvent);
+      this.mouseIsOver = true;
+      return true;
+    }
+
+    virtual bool mouseLeave(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseLeave(mouseEvent);
+      this.mouseIsOver = false;
+      return true;
+    }
+
+    virtual bool dragOnlyByLeftMouseButton() const override { return true; }
+    virtual const std::String& getText() const override { return this.resizableText.str(); }
+
+    virtual ToolTip* createToolTip() override
+    {
+      if (this.getContentWidth() < this.getWidestTextLineWidth() ||
+          this.style.isSingleLine() && this.singleLineData != this.getText())
+        return new ToolTip(this.getText(), "");
+      return nullptr;
+    }
+
+    TextHighlightErrorColors getHighlightColors() const
+    {
+      return TextHighlightErrorColors { this.style.getRichTextHighlightErrorColor(), this.style.getRichTextHighlightWarningColor(), this.style.getRichTextHighlightOkColor()};
+    }
+
+    const ResizableText& getResizableText() const { return this.resizableText; }
+    ResizableText& getResizableText() { return this.resizableText; }
+    virtual Widget* getGameControllerHoveredChildInternal() override { return this.hasToolTipCreator() ? &this : nullptr; }
+    bool getMouseIsOver() { return this.mouseIsOver; }
+
+    static StyleType defaultStyle;
+    StyleType style;
+  private:
+    Window* dragTarget = nullptr;
+    bool mouseIsOver = false;
+    ResizableText resizableText;
+    std::String singleLineData;
+  };
+}
+
+namespace agui
+{
+  Label::StyleType Label::defaultStyle;
+}

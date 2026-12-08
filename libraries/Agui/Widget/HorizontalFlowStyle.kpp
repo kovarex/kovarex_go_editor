@@ -1,0 +1,38 @@
+namespace agui
+{
+  class HorizontalFlowStyle : public Style
+  {
+  public:
+    HorizontalFlowStyle(const HorizontalFlowStyle* parent = nullptr)
+      : HorizontalFlowStyle(nullptr, parent)
+    {}
+
+    HorizontalFlowStyle(HorizontalFlow* relatedWidget, const HorizontalFlowStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const HorizontalFlowStyle* getParent() const { return static_cast<const HorizontalFlowStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.horizontalSpacing)
+        this.addStyleComment(result, "horizontal_spacing", toStringAsStd(*this.horizontalSpacing), this.propertyStatus(comparedWith, &HorizontalFlowStyle::horizontalSpacing));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.horizontalSpacing.reset();
+    }
+
+    i32 getHorizontalSpacing() const { return this.getProperty(&HorizontalFlowStyle::horizontalSpacing); }
+    void setHorizontalSpacing(i32 horizontalSpacing) { this.horizontalSpacing = horizontalSpacing; }
+
+  private:
+    std::Optional<i32> horizontalSpacing;
+  };
+}

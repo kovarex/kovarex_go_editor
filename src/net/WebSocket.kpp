@@ -1,0 +1,320 @@
+// WebSocket (RFC 6455), the little of it the editor needs: binary messages
+// over a Socket, as a client or as a server. What the editors say to each
+// other goes over this whether they are connected directly or through the
+// relay -- a web host puts a program on the internet only behind its web
+// proxy, and a WebSocket goes through one.
+//
+// Like Socket, nothing waits: poll() does what can be done and returns.
+
+namespace net {
+class WebSocket {
+public:
+  // The client side of a connection made to `host`: asks it to upgrade the
+  // request for `path` to a WebSocket.
+  static std::UniquePtr<WebSocket> client(std::UniquePtr<Socket> socket, const std::String& host, const std::String& path)
+  {
+    std::UniquePtr<WebSocket> ws(new WebSocket(std::move(socket), true));
+    u8 nonce[16];
+    for (u8& b : nonce) b = u8(Random());
+    ws->key = Base64(nonce, sizeof(nonce));
+    ws->socket->send("GET " + path + " HTTP/1.1\r\n"
+                     "Host: " + host + "\r\n"
+                     "Upgrade: websocket\r\n"
+                     "Connection: Upgrade\r\n"
+                     "Sec-WebSocket-Key: " + ws->key + "\r\n"
+                     "Sec-WebSocket-Version: 13\r\n\r\n");
+    return ws;
+  }
+
+  // The server side of a connection someone made: waits for their request.
+  static std::UniquePtr<WebSocket> server(std::UniquePtr<Socket> socket)
+  {
+    return std::UniquePtr<WebSocket>(new WebSocket(std::move(socket), false));
+  }
+
+  // Queued until the handshake is done, then sent as one binary message.
+  void send(std::StringView message)
+  {
+    if (this.open) this.frame(BINARY, message);
+    else            this.pending.emplace_back(message);
+  }
+
+  // Moves what can be moved, and adds the messages that arrived whole to
+  // `messages`. False once the connection is over; `error()` then says why,
+  // if something went wrong.
+  bool poll(std::Vector<std::String>& messages)
+  {
+    const auto   now    = std::SteadyClock::now();
+    const usize before = this.in.size();
+    const bool   alive  = this.socket->pump(this.in);
+    if (this.in.size() != before) this.lastHeard = now;
+    if (now - this.lastHeard > QUIET_LIMIT) return this.fail("The connection went quiet.");
+    if (this.open && !this.closing && now - this.lastSent > PING_EVERY) this.frame(PING, std::StringView{});
+    bool ok = true;
+    if (!this.open) ok = this.handshake();
+    if (ok && this.open) ok = this.frames(messages);
+    // What the handshake or the frames queued up -- replies, pongs -- sent now
+    // rather than a frame later. What arrives meanwhile waits for the next poll.
+    std::String more;
+    const bool stillAlive = this.socket->pump(more);
+    if (!more.empty()) this.lastHeard = now;
+    this.in << more;
+    if (!ok) return false;
+    if (!alive || !stillAlive) return this.fail("The connection was closed.");
+    return !this.closing;
+  }
+
+  // Whether the handshake is done.
+  bool isOpen() const { return this.open; }
+  const std::String& error() const { return this.problem; }
+  const std::String& peer() const { return this.socket->peer(); }
+
+  // Says goodbye properly, as far as the other side will listen.
+  void close()
+  {
+    if (this.open && !this.closing) this.frame(CLOSE, std::StringView{});
+    this.closing = true;
+    std::String ignored;
+    this.socket->pump(ignored);
+  }
+
+private:
+  WebSocket(std::UniquePtr<Socket> socket, bool isClient)
+      : socket(std::move(socket))
+      , isClient(isClient)
+  {}
+
+  bool handshake()
+  {
+    const usize end = this.in.find("\r\n\r\n");
+    if (end == std::String::npos) {
+      if (this.in.size() > 16384) return this.fail("That isn't a WebSocket server.");
+      return true;  // not all of it yet
+    }
+    const std::String head = this.in.substr(0, end + 2);
+    this.in.erase(0, end + 4);
+
+    if (this.isClient) {
+      if (head.compare(0, 12, "HTTP/1.1 101") != 0 || Header(head, "Sec-WebSocket-Accept") != Accept(this.key)) {
+        return this.fail("The server didn't accept the connection (" + head.substr(0, head.find("\r\n")) + ").");
+      }
+    } else {
+      const std::String clientKey = Header(head, "Sec-WebSocket-Key");
+      if (clientKey.empty()) {
+        // An ordinary web request -- a browser pointed at the address, say:
+        // answered, so it can be seen that something is there.
+        this.socket->send("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
+                          "Go Editor. Connect to this address from the editor, not a browser.\n");
+        this.closing = true;
+        return this.fail("A web browser, not an editor.");
+      }
+      this.socket->send("HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        "Sec-WebSocket-Accept: " + Accept(clientKey) + "\r\n\r\n");
+    }
+    this.open = true;
+    for (const std::String& message : this.pending) this.frame(BINARY, message);
+    this.pending.clear();
+    return true;
+  }
+
+  bool frames(std::Vector<std::String>& messages)
+  {
+    for (;;) {
+      const auto* b = reinterpret_cast<const u8*>(this.in.data());
+      const usize size = this.in.size();
+      if (size < 2) return true;
+      const bool fin    = b[0] & 0x80;
+      const i32  opcode = b[0] & 0x0F;
+      const bool masked = b[1] & 0x80;
+      u64   length = b[1] & 0x7F;
+      usize     at     = 2;
+      if (length == 126) {
+        if (size < 4) return true;
+        length = u64(b[2]) << 8 | b[3];
+        at     = 4;
+      } else if (length == 127) {
+        if (size < 10) return true;
+        length = 0;
+        for (i32 i = 0; i < 8; ++i) length = length << 8 | b[2 + i];
+        at = 10;
+      }
+      if (length > MAX_MESSAGE) return this.fail("A message too big to be a game.");
+      u8 mask[4] = {};
+      if (masked) {
+        if (size < at + 4) return true;
+        std::copy(b + at, b + at + 4, mask);
+        at += 4;
+      }
+      if (size < at + length) return true;  // not all of it yet
+
+      std::String payload = this.in.substr(at, usize(length));
+      if (masked) {
+        for (usize i = 0; i < payload.size(); ++i) payload[i] = char(payload[i] ^ mask[i % 4]);
+      }
+      this.in.erase(0, at + usize(length));
+
+      switch (opcode) {
+      case TEXT, BINARY, CONTINUATION:
+        this.partial << payload;
+        if (this.partial.size() > MAX_MESSAGE) return this.fail("A message too big to be a game.");
+        if (fin) {
+          messages.push_back(std::move(this.partial));
+          this.partial.clear();
+        }
+      case PING:
+        this.frame(PONG, payload);
+      case CLOSE:
+        if (!this.closing) this.frame(CLOSE, std::StringView{});
+        this.closing = true;
+        return false;
+      default:
+        // pongs, and whatever else: nothing to do
+      }
+    }
+  }
+
+  void frame(i32 opcode, std::StringView payload)
+  {
+    this.lastSent = std::SteadyClock::now();
+    std::String head;
+    head << char(0x80 | opcode);
+    const u8 maskBit = this.isClient ? 0x80 : 0;  // clients mask what they send; servers don't
+    if (payload.size() < 126) {
+      head << char(maskBit | payload.size());
+    } else if (payload.size() < 65536) {
+      head << char(maskBit | 126);
+      head << char(payload.size() >> 8);
+      head << char(payload.size());
+    } else {
+      head << char(maskBit | 127);
+      for (i32 i = 7; i >= 0; --i) head << char(u64(payload.size()) >> (i * 8));
+    }
+    if (!this.isClient) {
+      this.socket->send(head);
+      this.socket->send(payload);
+      return;
+    }
+    const u32 word    = Random();
+    const u8  mask[4] = { u8(word), u8(word >> 8), u8(word >> 16), u8(word >> 24) };
+    head.append(reinterpret_cast<const char*>(mask), 4);
+    std::String body(payload);
+    for (usize i = 0; i < body.size(); ++i) body[i] = char(body[i] ^ mask[i % 4]);
+    this.socket->send(head);
+    this.socket->send(body);
+  }
+
+  bool fail(std::String why)
+  {
+    if (this.problem.empty()) this.problem = std::move(why);
+    return false;
+  }
+
+  std::UniquePtr<Socket> socket;
+  bool                    isClient;
+  bool                    open    = false;
+  bool                    closing = false;
+  std::String             key;       // the client's Sec-WebSocket-Key
+  std::String             in;        // bytes read and not yet made sense of
+  std::Vector<std::String> pending;  // messages to send once open
+  std::String             partial;   // a message arriving in several frames
+  std::String             problem;
+
+  // For keeping a quiet connection alive through proxies that drop idle ones,
+  // and noticing when the other side is gone without a word.
+  std::SteadyClock::time_point lastSent  = std::SteadyClock::now();
+  std::SteadyClock::time_point lastHeard = std::SteadyClock::now();
+};
+}  // namespace net
+
+// What the server hashes the client's key with to show it speaks WebSocket.
+private constexpr std::StringView MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+// Bigger than any game record; a guard against a broken or hostile peer.
+private constexpr u64 MAX_MESSAGE = 16u << 20;
+
+private enum Opcode { CONTINUATION = 0, TEXT = 1, BINARY = 2, CLOSE = 8, PING = 9, PONG = 10 };
+
+// A connection with nothing to say pings this often, so the proxies between
+// don't take it for dead -- many drop one idle for a minute. One that hears
+// nothing at all, not even the answer to a ping, for QUIET_LIMIT is taken for
+// gone.
+private constexpr auto PING_EVERY  = std::Seconds(20);
+private constexpr auto QUIET_LIMIT = std::Seconds(70);
+
+// SHA-1, for the handshake only -- nothing here relies on it being secure.
+private std::Array<u8, 20> Sha1(std::StringView text)
+{
+  u32 h[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
+  std::String data(text);
+  const u64 bits = u64(text.size()) * 8;
+  data << static_cast<char>(0x80);  // the one bit after the message
+  while (data.size() % 64 != 56) data << char(0);
+  for (i32 i = 7; i >= 0; --i) data << char(bits >> (i * 8));
+  const auto rotl = [](u32 x, i32 n) { return (x << n) | (x >> (32 - n)); };
+  for (usize chunk = 0; chunk < data.size(); chunk += 64) {
+    u32 w[80];
+    for (i32 i = 0; i < 16; ++i) {
+      w[i] = u32(u8(data[chunk + i * 4])) << 24 | u32(u8(data[chunk + i * 4 + 1])) << 16 |
+             u32(u8(data[chunk + i * 4 + 2])) << 8 | u32(u8(data[chunk + i * 4 + 3]));
+    }
+    for (i32 i = 16; i < 80; ++i) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (i32 i = 0; i < 80; ++i) {
+      u32 f, k;
+      if (i < 20)      f = (b & c) | (~b & d), k = 0x5A827999;
+      else if (i < 40) f = b ^ c ^ d,           k = 0x6ED9EBA1;
+      else if (i < 60) f = (b & c) | (b & d) | (c & d), k = 0x8F1BBCDC;
+      else             f = b ^ c ^ d,           k = 0xCA62C1D6;
+      const u32 t = rotl(a, 5) + f + e + k + w[i];
+      e = d, d = c, c = rotl(b, 30), b = a, a = t;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e;
+  }
+  std::Array<u8, 20> digest{};
+  for (i32 i = 0; i < 20; ++i) digest[usize(i)] = u8(h[i / 4] >> (24 - (i % 4) * 8));
+  return digest;
+}
+
+private std::String Base64(const u8* bytes, usize n)
+{
+  static constexpr char ALPHABET[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::String out;
+  for (usize i = 0; i < n; i += 3) {
+    const u32 v = u32(bytes[i]) << 16 | (i + 1 < n ? u32(bytes[i + 1]) << 8 : 0) | (i + 2 < n ? bytes[i + 2] : 0);
+    out << ALPHABET[v >> 18 & 63];
+    out << ALPHABET[v >> 12 & 63];
+    out << (i + 1 < n ? ALPHABET[v >> 6 & 63] : '=');
+    out << (i + 2 < n ? ALPHABET[v & 63] : '=');
+  }
+  return out;
+}
+
+private std::String Accept(std::StringView key)
+{
+  const auto digest = Sha1(std::String(key) + std::String(MAGIC));
+  return Base64(digest.data(), digest.size());
+}
+
+private u32 Random()
+{
+  static mt19937 generator{ std::RandomDevice{}() };
+  return generator();
+}
+
+// A header's value from an HTTP request or response, its name matched
+// ignoring case; empty if it isn't there.
+private std::String Header(std::StringView head, std::StringView name)
+{
+  std::String lower(head);
+  std::transform(lower.begin(), lower.end(), lower.begin(), [](char c) { return char(::tolower(static_cast<u8>(c))); });
+  std::String wanted = "\r\n" + std::String(name) + ":";
+  std::transform(wanted.begin(), wanted.end(), wanted.begin(), [](char c) { return char(::tolower(static_cast<u8>(c))); });
+  const usize at = lower.find(wanted);
+  if (at == std::String::npos) return {};
+  usize       from = at + wanted.size();
+  const usize to   = head.find("\r\n", from);
+  while (from < to && head[from] == ' ') ++from;
+  return std::String(head.substr(from, to - from));
+}
