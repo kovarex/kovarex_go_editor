@@ -17,6 +17,13 @@ public:
   {
     std::filesystem::remove_all(This::folder());
     std::filesystem::create_directories(This::folder());
+    // The settings go to a folder of this process's own too (Settings::path), not to the user's config.ini, which
+    // another test process would write at the same time.
+    const std::String configHome = (This::folder().parent_path() / std::toString(This::folder().filename().string(), "-config")).string();
+    if constexpr (config::platform == Platform::Windows)
+      _putenv_s("APPDATA", configHome.c_str());
+    if constexpr (config::platform == Platform::Linux)
+      setenv("XDG_CONFIG_HOME", configHome.c_str(), 1);
 
     // What the App reads when it starts. The window fits on any screen the tests
     // run on, the interface is at 100% whatever its size, nothing waits for the
