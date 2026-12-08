@@ -153,7 +153,8 @@ private bool Run(const char* program, std::Vector<std::String> args, std::String
   if (!started) return false;
   i32 status = 0;
   waitpid(pid, &status, 0);
-  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  // glibc's WIFEXITED and WEXITSTATUS: the child ended by exit() (no signal), with this code
+  return (status & 0x7f) == 0 && ((status >> 8) & 0xff) == 0;
 }
 
 private std::String Trim(std::String text)
@@ -169,8 +170,9 @@ private bool WriteFile(const std::filesystem::path& path, std::StringView data, 
 {
   std::ErrorCode code;
   std::filesystem::create_directories(path.parent_path(), code);
-  std::OutFileStream out(path, ios::binary | ios::trunc);
-  if (out && out.write(data.data(), std::StreamSize(data.size()))) return true;
+  std::OutFileStream out(path.c_str());
+  out.write(data.data(), std::StreamSize(data.size()));
+  if (out) return true;
   if (error) *error = "Couldn't write " + path.string() + ".";
   return false;
 }
@@ -178,12 +180,14 @@ namespace platform {
 
 std::Optional<std::String> ReadText(const std::filesystem::path& path, std::String* error)
 {
-  std::InFileStream in(path, ios::binary);
+  std::InFileStream in(path.c_str());
   if (!in) {
     if (error) *error = "Couldn't open " + ToUtf8(path.filename()) + ".";
     return std::nullopt;
   }
-  std::String bytes{ std::IstreambufIterator<char>(in), {} };
+  std::String bytes;
+  for (i32 c = in.get(); c != -1; c = in.get())
+    bytes.push_back(char(c));
 
   // Byte order marks settle it.
   if (bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0) return bytes.substr(3);
@@ -205,8 +209,10 @@ bool WriteText(const std::filesystem::path& path, const std::String& text, std::
   std::filesystem::path temp = path;
   temp += ".tmp";
   {
-    std::OutFileStream out(temp, ios::binary | ios::trunc);
-    if (!out || !out.write(text.data(), std::StreamSize(text.size())) || !out.flush()) {
+    std::OutFileStream out(temp.c_str());
+    out.write(text.data(), std::StreamSize(text.size()));
+    out.flush();
+    if (!out) {
       if (error) *error = "Couldn't write " + ToUtf8(path.filename()) + ".";
       return false;
     }
@@ -228,7 +234,7 @@ std::filesystem::path FromUtf8(const std::String& text) { return std::filesystem
 std::filesystem::path DocumentsFolder()
 {
   // xdg-user-dirs' record of it, with $HOME in it spelled out.
-  std::InFileStream dirs(Home() / ".config" / "user-dirs.dirs");
+  std::InFileStream dirs((Home() / ".config" / "user-dirs.dirs").c_str());
   for (std::String line; std::getline(dirs, line);) {
     constexpr std::StringView KEY = "XDG_DOCUMENTS_DIR=\"";
     if (!line.starts_with(KEY) || line.back() != '"') continue;
@@ -256,7 +262,7 @@ std::filesystem::path ExecutablePath()
 std::Vector<std::filesystem::path> CommandLineFiles()
 {
   // The arguments as they were given, one after another with a nul after each.
-  std::InFileStream           in("/proc/self/cmdline", ios::binary);
+  std::InFileStream           in("/proc/self/cmdline");
   std::Vector<std::filesystem::path> files;
   bool                    first = true;
   for (std::String arg; std::getline(in, arg, '\0');) {
@@ -323,7 +329,7 @@ bool IsSgfAssociated()
     start = end + 1;
   }
   for (const std::filesystem::path& dir : dirs) {
-    std::InFileStream desktop(dir / "applications" / DESKTOP_FILE);
+    std::InFileStream desktop((dir / "applications" / DESKTOP_FILE).c_str());
     if (!desktop) continue;
     for (std::String line; std::getline(desktop, line);) {
       if (Trim(line) == ExecLine()) return true;

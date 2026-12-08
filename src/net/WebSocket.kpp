@@ -299,7 +299,7 @@ private std::String Accept(std::StringView key)
 
 private u32 Random()
 {
-  static mt19937 generator{ std::RandomDevice{}() };
+  static std::DefaultRandomEngine generator{ std::RandomDevice{}() };
   return generator();
 }
 

@@ -10,11 +10,8 @@ suite StoneOnStone
   constexpr Point D4{ 3, 15 };
   constexpr Point C17{ 2, 2 };
 
-  // A record in tests/sgf, which are there to be opened by hand too.
-  fsOfTestStoneOnStone::path SampleFile(const std::String& name)
-  {
-    return fsOfTestStoneOnStone::path("TestStoneOnStone.cpp").parent_path() / "sgf" / name;
-  }
+  // A record in tests/sgf, which are there to be opened by hand too (the tests run in the project's folder).
+  fsOfTestStoneOnStone::path SampleFile(const std::String& name) { return fsOfTestStoneOnStone::path("tests") / "sgf" / name; }
 
   Game Record(const std::String& text)
   {

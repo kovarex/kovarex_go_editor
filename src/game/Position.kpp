@@ -208,7 +208,10 @@ private i32 StarLine(i32 size) { return size >= 13 ? 3 : 2; }
 
 std::String ToSgf(Point p)
 {
-  return { CoordinateLetter(p.x), CoordinateLetter(p.y) };
+  std::String text;
+  text.push_back(CoordinateLetter(p.x));
+  text.push_back(CoordinateLetter(p.y));
+  return text;
 }
 
 std::Optional<Point> FromSgf(std::StringView text)

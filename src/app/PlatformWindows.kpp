@@ -102,12 +102,14 @@ namespace platform {
 
 std::Optional<std::String> ReadText(const std::filesystem::path& path, std::String* error)
 {
-  std::InFileStream in(path, ios::binary);
+  std::InFileStream in(path.c_str());
   if (!in) {
     if (error) *error = "Couldn't open " + ToUtf8(path.filename()) + ".";
     return std::nullopt;
   }
-  std::String bytes{ std::IstreambufIterator<char>(in), {} };
+  std::String bytes;
+  for (i32 c = in.get(); c != -1; c = in.get())
+    bytes.push_back(char(c));
 
   // Byte order marks settle it.
   if (bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0) return bytes.substr(3);
@@ -140,8 +142,10 @@ bool WriteText(const std::filesystem::path& path, const std::String& text, std::
   std::filesystem::path temp = path;
   temp += L".tmp";
   {
-    std::OutFileStream out(temp, ios::binary | ios::trunc);
-    if (!out || !out.write(text.data(), std::StreamSize(text.size())) || !out.flush()) {
+    std::OutFileStream out(temp.c_str());
+    out.write(text.data(), std::StreamSize(text.size()));
+    out.flush();
+    if (!out) {
       if (error) *error = "Couldn't write " + ToUtf8(path.filename()) + ".";
       return false;
     }

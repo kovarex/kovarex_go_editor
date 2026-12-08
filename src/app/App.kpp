@@ -603,9 +603,9 @@ namespace ui {
 // Today, as SGF writes dates.
 private std::String Today()
 {
-  const std::Chrono::year_month_day today{ std::floor<std::Days>(std::SystemClock::now()) };
+  const std::CivilTime today = std::toCivilTime(std::SystemClock::now());
   char text[16];
-  snprintf(text, sizeof(text), "%04d-%02u-%02u", i32(today.year()), u32(today.month()), u32(today.day()));
+  snprintf(text, sizeof(text), "%04d-%02d-%02d", today.year, today.month, today.day);
   return text;
 }
 

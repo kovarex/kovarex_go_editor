@@ -831,12 +831,21 @@ implicit RaylibImage::RaylibImage(std::SharedPtr<Texture2D> texture)
 {
 }
 
+// A texture that unloads itself when its last owner lets it go (unless the window, and with it the GPU's
+// context, is gone already).
+struct OwnedTexture : Texture2D
+{
+  OwnedTexture(Texture2D texture) : Texture2D(texture) {}
+  ~OwnedTexture()
+  {
+    if (IsWindowReady())
+      UnloadTexture(this);
+  }
+};
+
 std::SharedPtr<Texture2D> MakeSharedTexture(const ::Image& image)
 {
-  return std::SharedPtr<Texture2D>(new Texture2D(LoadTextureFromImage(image)), [](Texture2D* t) {
-    if (IsWindowReady()) UnloadTexture(*t);
-    delete t;
-  });
+  return std::SharedPtr<OwnedTexture>(new OwnedTexture(LoadTextureFromImage(image)));
 }
 
 // ----------------------------------------------------------------- fonts ----

@@ -7,7 +7,7 @@ public:
   // False if the file can't be read. Lines that don't parse are skipped.
   bool load(const std::filesystem::path& path)
   {
-    std::InFileStream in(path);
+    std::InFileStream in(path.c_str());
     if (!in) return false;
 
     this.sections.clear();
@@ -42,7 +42,7 @@ public:
     std::filesystem::path temp = path;
     temp += ".tmp";
     {
-      std::OutFileStream out(temp, ios::trunc);
+      std::OutFileStream out(temp.c_str());
       if (!out) return false;
 
       while (!comment.empty()) {
@@ -56,7 +56,8 @@ public:
         if (!section.name.empty()) out << "\n[" << section.name << "]\n";
         for (const auto& [key, value] : section.entries) out << key << " = " << value << '\n';
       }
-      if (!out.flush()) return false;
+      out.flush();
+      if (!out) return false;
     }
 
     std::filesystem::rename(temp, path, error);

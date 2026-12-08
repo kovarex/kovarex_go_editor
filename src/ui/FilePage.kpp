@@ -103,7 +103,7 @@ private:
     for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, error), end;
          !error && it != end; it.increment(error)) {
       std::ErrorCode ignored;
-      const bool isFolder = it->is_directory(ignored);
+      const bool isFolder = std::filesystem::is_directory(it->path(), ignored);
       if (isFolder || IsSgf(it->path())) found.push_back(ui::FilePage::Entry{ it->path(), isFolder });
     }
     if (error) {
@@ -146,7 +146,7 @@ private:
     usize best = 0;
     for (usize i = 0; i < this.drives.size(); ++i) {
       const std::WString prefix = fold(this.drives[i].wstring());
-      if (here.starts_with(prefix) && prefix.size() > best) {
+      if (here.substr(0, prefix.size()) == prefix && prefix.size() > best) {
         best = prefix.size();
         this.drive->setSelectedIndex(i32(i));
       }

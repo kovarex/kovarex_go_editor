@@ -429,7 +429,7 @@ namespace agui
       const ElementImageSet* notch = this.style.getNotch();
 
       i32 notchesNumber = this.getRange() / this.getValueStep() + 1 + this.getExtraNotchCount();
-      f64 firstPosition = this.marker.getWidth() / 2; // position of the first notch (it's middle)
+      f64 firstPosition = f64(this.marker.getWidth() / 2); // position of the first notch (it's middle)
       f64 stepSize = (this.getContentWidth() - 2.0 * firstPosition) / f64(notchesNumber - 1);
       for (i32 i = 0; i < notchesNumber; i++)
         this.drawNotch(paintEvent, absolutePosition, notch, layer, firstPosition + i * stepSize);

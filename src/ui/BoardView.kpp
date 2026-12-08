@@ -510,7 +510,7 @@ public:
   {
     // The smallest number of GUI units that is a whole number of screen pixels
     // at this scale: 4 at 125% (5 px), 2 at 150% (3 px), 1 at 100% or 200%.
-    const i32 newSnap = 100 / gcd(std::max(1, percent), 100);
+    const i32 newSnap = 100 / std::gcd(std::max(1, percent), 100);
     if (newSnap == this.snap) return;
     this.snap  = newSnap;
     this.pitch = 0;  // placed again on the next layout

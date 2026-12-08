@@ -112,7 +112,13 @@ public:
   }
 
   // Where the scenario keeps its files, emptied when it starts.
-  static std::filesystem::path folder() { return std::filesystem::temp_directory_path() / "kovarex_go_editor_tests" / "files"; }
+  // A folder of this run's own: kpp's runner runs the tests in several processes at once.
+  static std::filesystem::path folder()
+  {
+    static const std::filesystem::path own = std::filesystem::temp_directory_path() / "kovarex_go_editor_tests" /
+                                             std::toString("files-", std::RandomDevice{}());
+    return own;
+  }
   // Whether the status line, or anything else on screen, says `text`.
   bool shows(const std::String& text) { return this.findWidgetWithText(text) != nullptr; }
 
@@ -124,14 +130,15 @@ private:
 
 std::String ReadFile(const std::filesystem::path& file)
 {
-  std::InFileStream in(file, ios::binary);
-  std::StringStream text;
-  text << in.rdbuf();
-  return text.str();
+  std::InFileStream in(file.c_str());
+  std::String text;
+  for (i32 c = in.get(); c != -1; c = in.get())
+    text.push_back(char(c));
+  return text;
 }
 
 void WriteFile(const std::filesystem::path& file, const std::String& text)
 {
-  std::OutFileStream out(file, ios::binary);
+  std::OutFileStream out(file.c_str());
   out << text;
 }

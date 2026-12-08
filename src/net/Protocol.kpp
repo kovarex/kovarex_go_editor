@@ -31,7 +31,7 @@ constexpr usize           PAIR_KEY_LENGTH  = 20;
 // A code of `length` random CODE_LETTERS.
 inline std::String RandomCode(usize length)
 {
-  static mt19937_64 random{ std::RandomDevice{}() };
+  static std::DefaultRandomEngine random{ std::RandomDevice{}() };
   std::String code;
   for (usize i = 0; i < length; ++i) code << CODE_LETTERS[random() % CODE_LETTERS.size()];
   return code;
