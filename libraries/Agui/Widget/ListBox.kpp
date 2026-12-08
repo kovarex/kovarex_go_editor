@@ -1,0 +1,890 @@
+namespace agui
+{
+  /** Supports three types of selections, Single selection, Multi selection and Extended multi selection */
+  /** In theory, that is. Currently, only single selection works. Some code exists for the others. */
+  struct ListBoxItem
+  {
+    ListBoxItem(ListBox* parent, TextButton* button)
+      : button(button)
+    {
+      this.button->stretchHorizontally();
+      this.button->squashHorizontally();
+      parent->itemHolder.add(this.button.get());
+      this.button->onMouseDown(parent, [parent](const MouseEvent& mouseEvent) { parent->itemMouseDown(mouseEvent); });
+      this.button->onMouseUp(parent, [parent](const MouseEvent&) { parent->itemMouseUp(); });
+      this.button->onDoubleClick(parent, [parent](const MouseEvent& mouseEvent) { parent->itemMouseDoubleClick(mouseEvent); });
+      this.button->onToggle(parent, [parent, button = this.button.get()](bool leftClick) { parent->itemToggle(button, leftClick); });
+      this.button->onMouseDrag(parent, [parent](const MouseEvent& mouseEvent) { parent->itemMouseDrag(mouseEvent); });
+      this.button->setToggleButton(true);
+      this.button->setAutoUntoggle(false);
+      this.button->setFocusParentWhenNotFocusable(true);
+    }
+
+    ListBoxItem(ListBox* parent, std::String&& text, const ButtonStyle* defaultStyle)
+      : ListBoxItem(parent, new TextButton(std::move(text), defaultStyle))
+    {}
+    bool isSelected() const { return this.button->isToggled(); }
+    void setSelected(bool selected) { this.button->setToggleState(selected); }
+
+    std::UniquePtr<TextButton> button;
+    void* tag = nullptr;
+  };
+
+  class ListBox : public Widget
+  {
+  public:
+    implicit ListBox(const ListBoxStyle* parentStyle = &ListBox::defaultStyle);
+    virtual ~ListBox() { this.clearKeyboardInputBlocker(); }
+
+  private:
+    void clearKeyboardInputBlocker()
+    {
+      delete this.keyboardInputBlocker;
+      this.keyboardInputBlocker = nullptr;
+    }
+
+    void createKeyboardInputBlocker()
+    {
+      if (!this.keyboardInputBlocker && this.keyboardBlockType != KeyboardInputBlockType::None)
+        this.keyboardInputBlocker = KeyboardInputBlockerFactory::createKeyboardInputBlocker(this.keyboardBlockType);
+    }
+
+  protected:
+    void keyAction(ExtendedKeyEnum key, bool)
+    {
+      GenericTargeter<ListBox> self(&this);
+      switch (key)
+      {
+        case EXT_KEY_UP:
+        {
+          i32 selectedIndex = this.getSelectedIndex();
+          if (this.isWrapping() && selectedIndex == 0)
+            this.makeSelection(this.getItemCount() - 1, MoveDirection::Up);
+          else if (selectedIndex != -1)
+            this.makeSelection(selectedIndex - 1, MoveDirection::Up);
+          else if (this.getItemCount() > 0)
+            this.makeSelection(this.getItemCount() - 1, MoveDirection::Up);
+          if (self)
+            this.moveToSelection(this.getSelectedIndex(), ScrollMode::InView);
+        }
+        case EXT_KEY_DOWN:
+        {
+          i32 selectedIndex = this.getSelectedIndex();
+          if (this.isWrapping() && selectedIndex == this.getItemCount() - 1)
+            this.makeSelection(0, MoveDirection::Down);
+          else if (selectedIndex != -1 || this.getItemCount() > 0)
+            this.makeSelection(selectedIndex + 1, MoveDirection::Down);
+          if (self)
+            this.moveToSelection(this.getSelectedIndex(), ScrollMode::InView);
+        }
+        case EXT_KEY_PAGE_DOWN: this.itemHolder.scrollToV(this.itemHolder.verticalScrollBar.getValue() + this.itemHolder.verticalScrollBar.getLargeAmount());
+        case EXT_KEY_PAGE_UP: this.itemHolder.scrollToV(this.itemHolder.verticalScrollBar.getValue() - this.itemHolder.verticalScrollBar.getLargeAmount());
+        case EXT_KEY_HOME:
+          this.makeSelection(0, MoveDirection::Down);
+          if (self)
+            this.moveToSelection(this.getSelectedIndex(), ScrollMode::InView);
+        case EXT_KEY_END:
+          this.makeSelection(this.getItemCount() - 1, MoveDirection::Up);
+          if (self)
+            this.moveToSelection(this.getSelectedIndex(), ScrollMode::InView);
+        default:
+      }
+    } // Handles keyboard actions like arrow keys.
+
+    virtual void setDragIndex(i32 index) { this.dragIndex = index; }
+
+    virtual void dragItemAt(i32 fromIndex, i32 toIndex)
+    {
+      if (fromIndex == toIndex)
+        return;
+      if (!this.indexExists(fromIndex) || !this.indexExists(toIndex))
+        return;
+
+      std::swap(this.items[fromIndex], this.items[toIndex]);
+      this.itemHolder.contentFlow.swapChildren(fromIndex, toIndex);
+
+      this.setDragIndex(-1);
+      for (Listener& listener : EventDispatchHelper(&this, this.actionListeners, Listener::Type::OnItemDrag))
+        listener.itemDrag(fromIndex, toIndex);
+    }
+
+    virtual void setKeyboardInputBlockType(KeyboardInputBlockType type)
+    {
+      if (this.keyboardBlockType == type)
+        return;
+
+      this.keyboardBlockType = type;
+      if (this.keyboardBlockType == KeyboardInputBlockType::None)
+        this.clearKeyboardInputBlocker();
+      else if (this.selectByTyping && this.isFocused())
+        this.createKeyboardInputBlocker();
+    }
+
+  public:
+    enum class MoveDirection {Up, Down};
+
+    virtual void makeSelection(i32 selection, MoveDirection moveDirection)
+    {
+      if (!this.indexExists(selection))
+        return;
+
+      while (!this.items[selection].button->isEnabled() || !this.items[selection].button->isVisible())
+      {
+        selection = selection + (moveDirection == MoveDirection::Up ? -1 : 1);
+        if (moveDirection == MoveDirection::Up && selection < 0 ||
+            moveDirection == MoveDirection::Down && selection >= i32(this.items.size()))
+          return;
+      }
+      this.editSelectedIndex(selection);
+    } // Used internally to make a selection.
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual i32 getIndexAtPoint(const Point& p) const
+    {
+      i32 i = 0;
+      for (const ListBoxItem& item : this.items)
+      {
+        if (item.button->intersectionWithPoint(p))
+          return i;
+        ++i;
+      }
+      return -1;
+    } // The zero based index of the item at this point.
+
+    virtual i32 getIndexOfWidget(const Widget* widget) const
+    {
+      for (usize index = 0; index < this.items.size(); index++)
+        if (this.items[index].button == widget)
+          return i32(index);
+      return -1;
+    }
+
+    void moveToSelection(i32 selection, ScrollMode scrollMode)
+    {
+      if (selection == -1 || !this.indexExists(selection))
+        return;
+      this.itemHolder.scrollToMakeWidgetVisible(this.items[selection].button.get(), scrollMode);
+      this.setDragIndex(-1);
+    } // Scrolls / moves to the parameter index.
+
+    void setHandleMouseWheel(bool value) { this.handleMouseWheel = value; }
+
+    virtual void focusGained(TabbedIn tabbedIn) override
+    {
+      Widget::focusGained(tabbedIn);
+      if (this.selectByTyping)
+        this.createKeyboardInputBlocker();
+    }
+
+    virtual void focusLost() override
+    {
+      Widget::focusLost();
+      this.clearKeyboardInputBlocker();
+    }
+
+    virtual void reapplySubStyles() override
+    {
+      this.itemHolder.style.setParent(this.style.getScrollPaneStyle());
+      for (ListBoxItem& item : this.items)
+        item.button->style.setParent(this.style.getItemStyle());
+    }
+
+    virtual bool mouseDrag(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseDrag(mouseEvent);
+
+      if (mouseEvent.getButton() != MouseButton::LEFT)
+        return false;
+
+      i32 index = this.getIndexAtPoint(mouseEvent.getPosition());
+
+      this.editSelectedIndex(index);
+
+      if (this.getSelectedIndex() != index)
+      {
+        this.dispatchItemSelect(this.getSelectedIndex());
+        this.moveToSelection(index, ScrollMode::InView);
+      }
+      return true;
+    }
+
+    virtual bool mouseLeave(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseLeave(mouseEvent);
+      this.setDragIndex(-1);
+      return true;
+    }
+
+    void itemMouseDown(const MouseEvent& mouseEvent)
+    {
+      if (mouseEvent.getButton() != MouseButton::LEFT)
+        return;
+      if (this.enableDrag)
+        this.setDragIndex(this.getIndexOfWidget(mouseEvent.getSourceWidget()));
+    }
+
+    void itemMouseUp()
+    {
+      if (!this.enableDrag)
+        return;
+      this.dragIndex = -1;
+    }
+
+    void itemMouseDoubleClick(const MouseEvent& mouseEvent)
+    {
+      // When double-click happens on the listbox line item it's sent here and re-dispatched.
+      // However when double-click is dispatched here it also sends an event to itself so
+      // to avoid infinite recursion if the source is itself don't re-dispatch
+      // the event since it's already in process of dispatching.
+      if (mouseEvent.getSourceWidget() == &this)
+        return;
+      if (mouseEvent.getSourceWidget() == &this.itemHolder.horizontalScrollBar ||
+          mouseEvent.getSourceWidget() == &this.itemHolder.verticalScrollBar)
+        return;
+      {
+        i32 itemIndex = this.getIndexOfWidget(mouseEvent.getSourceWidget());
+        if (this.indexExists(itemIndex))
+          this.dispatchItemDoubleClick(itemIndex);
+      }
+      this.dispatchDoubleClick(mouseEvent.copyWithNewSource(&this));
+    }
+
+    void itemToggle(const Widget* source, bool leftClick = true)
+    {
+      i32 index = this.getIndexOfWidget(source);
+      this.clearSelectedIndexes(index);
+      this.moveToSelection(index, ScrollMode::InView);
+      this.dispatchItemSelect(this.getSelectedIndex(), leftClick);
+    }
+
+    void itemMouseDrag(const MouseEvent& mouseEvent)
+    {
+      if (!this.enableDrag || this.dragIndex == -1)
+        return;
+      Point absPos = mouseEvent.getSourceWidget()->getAbsolutePosition() + mouseEvent.getPosition();
+      Point relPos = absPos - this.getAbsolutePosition();
+      i32 to = this.getIndexAtPoint(relPos);
+      if (this.dragIndex != to)
+      {
+        this.dragItemAt(this.dragIndex, to);
+        this.dragIndex = to;
+        this.makeSelection(to, this.dragIndex < to ? MoveDirection::Down : MoveDirection::Up);
+        this.triggerResize();
+      }
+    }
+
+    virtual i32 maximumVerticalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return false;
+      return std::min(this.itemHolder.maximumVerticalSquashSize(), this.getHeight() - this.style.getMinimalHeight());
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return false;
+      return std::min(this.itemHolder.maximumHorizontalSquashSize(), this.getWidth() - this.style.getMinimalWidth());
+    }
+
+    virtual bool keyDown(const KeyEvent& keyEvent) override
+    {
+      static_assert(KEY_0 < KEY_9, "Key numbers aren't in sequential order");
+      static_assert(KEY_A < KEY_Z, "Key letters aren't in sequential order");
+
+      this.keyAction(keyEvent.getExtendedKey(), keyEvent.shift());
+      if (keyEvent.getKey() == KEY_SPACE || keyEvent.getKey() == KEY_ENTER)
+        this.dispatchConfirm(keyEvent);
+      if (this.selectByTyping &&
+          (keyEvent.getKey() >= KEY_0 &&
+           keyEvent.getKey() <= KEY_9 ||
+           keyEvent.getKey() >= KEY_A &&
+           keyEvent.getKey() <= KEY_Z ||
+           keyEvent.getKey() == KEY_UNDERSCORE ||
+           keyEvent.getKey() == KEY_SPACE ||
+           keyEvent.getKey() == KEY_HYPHEN ||
+           keyEvent.getKey() == KEY_PERIOD))
+      {
+        std::String keyString = keyEvent.getUtf8String();
+        if (keyEvent.getTimeStamp() - this.lastKeyTimestamp > 2 /* 2 seconds */)
+          this.searchText = std::String();
+        this.lastKeyTimestamp = keyEvent.getTimeStamp();
+        this.searchText.append(keyString);
+        this.selectBestSelectedItemByBeginingText(this.searchText);
+      }
+      if (this.selectByTyping &&
+          (keyEvent.getExtendedKey() == EXT_KEY_UP ||
+           keyEvent.getExtendedKey() == EXT_KEY_DOWN))
+        this.lastKeyTimestamp = 0;
+      return true;
+    }
+
+    virtual bool keyRepeat(const KeyEvent& keyEvent) override
+    {
+      this.keyAction(keyEvent.getExtendedKey(), keyEvent.shift());
+      return true;
+    }
+
+    /** @return True if the ListBox will wrap to the first or last item when the bottom or top is reached.
+     * Does not work with Multiselect, and works with MultiselectExtended if only one item is selected. */
+    virtual bool isWrapping() const { return this.wrapping; }
+    /** Sets whether or not the ListBox will wrap to the first or last item when the bottom or top is reached.
+     * Does not work with Multiselect, and works with MultiselectExtended if only one item is selected. */
+    virtual void setWrapping(bool wrapping) { this.wrapping = wrapping; }
+
+    virtual i32 getBottomSelectedIndex() const
+    {
+      i32 count = this.getItemCount() - 1;
+      // finds the last selected index
+      if (!this.items.empty())
+        for (std::Vector<ListBoxItem>::const_reverse_iterator it = this.items.rbegin();
+             it != this.items.rend(); ++it)
+        {
+          if (it->isSelected())
+            return count;
+          --count;
+        }
+      return -1;
+    }
+
+    virtual void selectRange(i32 startIndex, i32 endIndex)
+    {
+      if (!this.indexExists(startIndex) || !this.indexExists(endIndex) ||
+          (startIndex == endIndex && this.getSelectedIndex() == this.getBottomSelectedIndex()))
+        return;
+
+      if (startIndex > endIndex)
+      {
+        i32 temp = startIndex;
+        startIndex = endIndex;
+        endIndex = temp;
+      }
+
+      this.clearSelectedIndexes(-1);
+
+      for (i32 i = startIndex; i <= endIndex; ++i)
+        this.items[i].setSelected(true);
+    } // Selects a range of items. Each item will raise a selection event.
+
+    virtual bool indexExists(i32 index) const { return index >= 0 && index < (i32)this.items.size(); }
+    void addItem(const std::String& item) { this.addItem(std::String(item)); }
+
+    virtual void addItem(TextButton* button)
+    {
+      this.items.push_back(ListBoxItem(&this, button));
+      this.setDragIndex(-1);
+      this.triggerResize();
+    }
+
+    virtual void addItem(std::String&& item) { this.addItemAt(std::move(item), this.getItemCount()); }
+
+    virtual void addItemWithRemark(std::String&& item, std::String&& remark)
+    {
+      const i32 childIndex = this.getItemCount();
+      this.addItemAt(std::move(item), childIndex);
+      this.setItemRemark(childIndex, std::move(remark));
+    }
+
+    virtual void addItems(const std::String& items)
+    {
+      if (items.empty())
+        return;
+
+      usize curpos = 0;
+      usize len = 0;
+
+      // parse the string for newlines and add an item when a newline is found
+      for (usize i = 0; i < items.size(); ++i)
+      {
+        if (items[i] == '\n')
+        {
+          if (len > 0)
+          {
+            this.items.emplace_back(&this, items.substr(curpos, len), this.style.getItemStyle());
+            len = 0;
+          }
+          curpos = i + 1;
+        }
+        else
+          len++;
+      }
+
+      if (curpos < items.size() && len > 0)
+        this.items.emplace_back(&this, items.substr(curpos, len), this.style.getItemStyle());
+
+      this.setDragIndex(-1);
+      this.triggerResize();
+    } // Adds multiple items by parsing newline characters.
+
+    virtual void addItems(const std::Vector<std::String>& items)
+    {
+      std::Vector<std::String> itemsToAdd = items;
+      this.addItems(std::move(itemsToAdd));
+    }
+
+    virtual void addItems(std::Vector<std::String>&& items)
+    {
+      for (auto& item : items)
+        this.items.emplace_back(&this, std::move(item), this.style.getItemStyle());
+      this.setDragIndex(-1);
+      this.triggerResize();
+    }
+
+    virtual void removeItem(const std::String& item)
+    {
+      // remove first occurrence of item
+      for (auto it = this.items.begin(); it != this.items.end(); ++it)
+        if (it->button->getText() == item)
+        {
+          this.items.erase(it);
+          this.triggerResize();
+          return;
+        }
+    } // Removes the first instance of this item.
+
+    virtual void removeItemAt(i32 index)
+    {
+      if (this.indexExists(index))
+      {
+        this.items.erase(this.items.begin() + index);
+
+        this.setDragIndex(-1);
+        this.triggerResize();
+      }
+    }
+
+    virtual bool consumesKeyWhenFocused(KeyEnum key) const override
+    {
+      if (key == KEY_ENTER &&
+          Util::anyOf(this.actionListeners, [](const Listener& listener){ return listener.type == Listener::Type::OnConfirm; }))
+        return true;
+
+      if (!this.selectByTyping)
+        return false;
+
+      if (key == KEY_SPACE)
+        return true;
+
+      return key >= KEY_0 &&
+             key <= KEY_9 ||
+             key >= KEY_A &&
+             key <= KEY_Z ||
+             key == KEY_UNDERSCORE ||
+             key == KEY_SPACE ||
+             key == KEY_HYPHEN ||
+             key == KEY_PERIOD;
+    }
+
+    void addItemAt(const std::String& item, i32 index) { this.addItemAt(std::String(item), index); }
+
+    virtual void addItemAt(std::String&& item, i32 index)
+    {
+      if (this.indexExists(index) || index == this.getItemCount())
+      {
+        this.items.insert(this.items.begin() + index,
+                          ListBoxItem(&this,
+                                       std::move(item),
+                                       this.style.getItemStyle()));
+        if (index + 1 < this.getItemCount())
+          this.itemHolder.contentFlow.moveWidgetBefore(this.items[index].button.get(), this.items[index + 1].button.get());
+        this.setDragIndex(-1);
+        this.triggerResize();
+      }
+    }
+
+    /** Takes ownership of the given strings. If an item is updated its style is reset and any references to that item are invalidatedaddItems. */
+    virtual void updateItems(std::Vector<std::String>&& newItems)
+    {
+      bool needsUpdate = this.items.size() != newItems.size();
+      if (!needsUpdate)
+        for (u32 i = 0; i < this.items.size(); ++i)
+          if (this.items[i].button->getText() != newItems[i])
+          {
+            needsUpdate = true;
+            break;
+          }
+
+      if (needsUpdate)
+      {
+        this.clearItems();
+        this.addItems(std::move(newItems));
+      }
+    }
+
+    virtual i32 getItemCount() const { return i32(this.items.size()); }
+
+    /** The index of the first found instance of the parameter string or -1 if not found. */
+    virtual i32 getIndexOf(const std::String& item) const
+    {
+      for (i32 i = 0; i < i32(this.items.size()); ++i)
+        if (this.items[i].button->getText() == item)
+          return i;
+      return -1;
+    }
+
+    /** The string of the first found instance of the parameter string or "" if not found. */
+    virtual std::String getItemAt(i32 index) const
+    {
+      if (!this.indexExists(index))
+        return std::String();
+      return this.items[index].button->getText();
+    }
+
+    TextButton* getButtonAt(i32 index) const
+    {
+      if (!this.indexExists(index))
+        return nullptr;
+      else
+        return this.items[index].button.get();
+    }
+
+    virtual void setItemAt(i32 index, const std::String& value) { this.items[index].button->setText(value); }
+
+    virtual i32 getSelectedIndex() const
+    {
+      for (i32 i = 0; i < i32(this.items.size()); ++i)
+        if (this.items[i].isSelected())
+          return i;
+      return -1;
+    } // The topmost selected index or -1 if nothing is selected.
+
+    /** @return the topmost selected index or an empty string if nothing is selected. */
+    virtual std::String getSelectedItem() const
+    {
+      for (auto& item : this.items)
+        if (item.isSelected())
+          return item.button->getText();
+      return std::String();
+    }
+
+    virtual void setSelectedIndex(i32 index)
+    {
+      if (this.indexExists(index) || index == -1)
+      {
+        if (index == this.getSelectedIndex() &&
+            this.getSelectedIndex() == this.getBottomSelectedIndex())
+          return;
+
+        this.clearSelectedIndexes(index);
+        if (index >= 0)
+          this.items[index].setSelected(true);
+      }
+    } // Sets the selected index. This will be the only selected index.
+
+    /** Called when the index has to be changed because of user action.
+     * It will call the dispatchUserChangedSelection method as well as userChangedSelection */
+    void editSelectedIndex(i32 index)
+    {
+      if (this.getSelectedIndex() == index)
+        return;
+
+      this.clearSelectedIndexes(index);
+      this.setSelectedIndex(index);
+      this.dispatchItemSelect(index);
+    }
+
+    virtual void clearItems() { this.items.clear(); } // Erases and removes all items. Sends a selection event of -1.
+
+    virtual void clearSelectedIndexes(i32 avoid)
+    {
+      for (i32 i = 0; i < i32(this.items.size()); ++i)
+        if (i != avoid)
+          this.items[i].setSelected(false);
+    }
+
+    virtual void setSingleSelection() {} // Sets that only one item at a time may be selected (Default).
+    virtual bool isSingleSelection() const { return true; } // If only one item at a time may be selected (Default).
+
+    virtual void setNewItemColor(const agui::Color& color)
+    {
+      this.newItemColor = color;
+    } // Sets the text color for a newly added item.
+
+    virtual const agui::Color& getNewItemColor() const { return this.newItemColor; } // The text color for a newly added item.
+
+    const ListBoxItem& getListItemAt(i32 index) const
+    {
+      if (!this.indexExists(index))
+        throw agui::Exception("ListItem Not Found");
+
+      return this.items[index];
+    }
+
+    void setItemTextColor(const agui::Color& color, i32 index)
+    {
+      if (!this.indexExists(index))
+        throw agui::Exception("ListItem Not Found, Item Color NOT set");
+
+      this.items[index].button->style.setDefaultFontColor(color);
+      this.items[index].button->style.setHoveredFontColor(color);
+      this.items[index].button->style.setClickedFontColor(color);
+      this.items[index].button->style.setDisabledFontColor(color);
+    }
+
+    void setItemStrikethrough(bool value, i32 index)
+    {
+      if (!this.indexExists(index))
+        throw agui::Exception("ListItem Not Found, Item Strikethrough NOT set");
+
+      this.items[index].button->strikethrough = value;
+    }
+
+    void setItemStyle(i32 index, const ButtonStyle* itemStyle)
+    {
+      assert(index < i32(this.items.size()));
+      this.items[index].button->style.setParent(itemStyle);
+    } // When itemStyle is nullptr will set the default item style.
+
+    void setItemEnabled(i32 index, bool enabled)
+    {
+      assert(index < i32(this.items.size()));
+      this.items[index].button->setEnabled(enabled);
+    }
+
+    void setItemVisible(i32 index, bool visible) { this.items[index].button->setVisible(visible); }
+
+    void setItemToolTip(i32 index, const std::String& text)
+    {
+      assert(index < i32(this.items.size()));
+      this.items[index].button->setToolTip(text);
+    }
+
+    void setItemToolTip(i32 index, std::String&& text)
+    {
+      assert(index < i32(this.items.size()));
+      this.items[index].button->setToolTip(std::move(text));
+    }
+
+    void setItemToolTipCreator(i32 index, agui::ToolTipCreatorBase* toolTipCreator)
+    {
+      assert(index < i32(this.items.size()));
+      this.items[index].button->setToolTipCreator(toolTipCreator);
+    }
+
+    void setItemRemark(i32 index, const std::String& text)
+    {
+      agui::TextButton* button = this.items[index].button.get();
+      if (agui::Widget* remark = button->getRemark())
+      {
+        remark->setText(text);
+        return;
+      }
+      button->addRemark(&agui::label(text));
+    }
+
+    bool isItemEnabled(i32 index) const
+    {
+      assert(index < i32(this.items.size()));
+      return this.items[index].button->isEnabled();
+    }
+
+    bool isItemVisible(i32 index) const { return this.items[index].button->isVisible(); }
+    const std::Vector<ListBoxItem>& getItems() const { return this.items; }
+    virtual bool isListBox() const override { return true; }
+    bool getSelectByTyping() const { return this.selectByTyping; }
+
+    void setSelectByTyping(bool value)
+    {
+      if (this.selectByTyping == value)
+        return;
+
+      this.selectByTyping = value;
+      if (!this.selectByTyping)
+      {
+        this.lastKeyTimestamp = 0;
+        this.searchText = std::String();
+        this.setKeyboardInputBlockType(KeyboardInputBlockType::None);
+      }
+      else
+        this.setKeyboardInputBlockType(KeyboardInputBlockType::AlphaNumerical);
+    }
+
+    void selectBestSelectedItemByBeginingText(const std::String& text)
+    {
+      using Match = std::Pair<i32, u32>;
+      if (text.empty() || this.items.empty())
+        return;
+
+      Match bestMatch = Match(-1, 0u);
+      std::String needle = text;
+      std::transform(needle.begin(),
+                     needle.end(),
+                     needle.begin(),
+                     [](char c) { return char(::toupper(c)); });
+      for (u32 i = 0; i < this.items.size(); ++i)
+      {
+        std::String haystack = this.items[i].button->getText();
+        std::transform(haystack.begin(),
+                       haystack.end(),
+                       haystack.begin(),
+                       [](char c) { return char(::toupper(c)); });
+        u32 count = 0;
+        for (; count < haystack.size() && count < needle.size() && haystack[count] == needle[count]; ++count);
+        if (count > bestMatch.second)
+          bestMatch = Match(i, count);
+      }
+
+      if (bestMatch.first != -1)
+      {
+        this.editSelectedIndex(bestMatch.first);
+        this.moveToSelection(bestMatch.first, ScrollMode::InView);
+      }
+    }
+
+    void setSelectedItem(const std::String& item)
+    {
+      if (item.empty())
+      {
+        this.setSelectedIndex(-1);
+        return;
+      }
+
+      for (usize i = 0; i < this.items.size(); ++i)
+        if (this.items[i].button->getText() == item)
+        {
+          this.setSelectedIndex(static_cast<i32>(i));
+          break;
+        }
+    }
+
+    void setSelectNextOnEraseOfSelected(bool value) { this.selectNextOnEraseOfSelected = value; }
+    bool getSelectNextOnEraseOfSelected() const { return this.selectNextOnEraseOfSelected; }
+
+    void selectLastEnabledItem()
+    {
+      if (!this.items.empty())
+        for (i32 i = i32(this.items.size()) - 1; i >= 0; i--)
+          if (this.items[i].button->isEnabled())
+          {
+            this.setSelectedIndex(static_cast<i32>(i));
+            this.moveToSelection(static_cast<i32>(i), ScrollMode::InView);
+            break;
+          }
+    }
+
+    void setEnableDrag(bool value)
+    {
+      this.enableDrag = value;
+      if (!value)
+        this.dragIndex = -1;
+    }
+
+    bool getEnableDrag() const { return this.enableDrag; }
+    i32 getVScrollPosition() const { return this.itemHolder.verticalScrollBar.getValue(); }
+    void setVScrollPosition(i32 position) { this.itemHolder.verticalScrollBar.setValue(position); }
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      super::setSize(width, height, setSizeInfo);
+      setSizeInfo.maximalWidth = this.style.getMaximalWidth();
+      this.itemHolder.setSize(this.getWidth(), this.getHeight(), setSizeInfo);
+    }
+
+    virtual void resizeToContents() override
+    {
+      if (!this.isVerticallyStretchable())
+        this.setSize(this.itemHolder.getWidth(), this.itemHolder.getHeight());
+      else
+        super::resizeToContents();
+      }
+
+    i32 requiredWidth() const
+    {
+      i32 result = 0;
+      for (const ListBoxItem& item : this.items)
+        result = std::max(result, item.button->getSizeBeforeStretching().width - item.button->getHorizontalPaddings());
+      result += this.itemHolder.verticalScrollBar.getWidth();
+      return result;
+    }
+
+    virtual bool genericSearch(const LowercaseString& filter) override
+    {
+      bool result = super::genericSearch(filter);
+      this.reselectAfterSearch(filter);
+      return result;
+    }
+
+    virtual void reselectAfterSearch(const LowercaseString&)
+    {
+      if (!this.selectAsReactionToSearch)
+        return;
+
+      if (this.getSelectedIndex() < 0 ||
+          this.getSelectedIndex() >= i32(this.items.size()) ||
+          this.items[this.getSelectedIndex()].button->isHiddenBySearch())
+      {
+        for (i32 i = 0; i < i32(this.items.size()); ++i)
+          if (this.items[i].button->isVisible())
+          {
+            this.editSelectedIndex(i);
+            return;
+          }
+        this.editSelectedIndex(-1);
+      }
+    }
+
+    void onItemSelect(GenericTargetable* owner, std::Function<void(i32 index)> callback)
+    {
+      this.actionListeners.emplace_back(owner, Listener::Type::OnItemSelect);
+      this.actionListeners.back().onItemSelect = [callback](i32 index, bool leftClick){ (void)(leftClick); callback(index); };
+    }
+
+    void onItemSelect(GenericTargetable* owner, std::Function<void(i32 index, bool leftClick)> callback);
+
+    void onItemDoubleClick(GenericTargetable* owner, std::Function<void(i32 index)> callback)
+    {
+      this.actionListeners.emplace_back(owner, Listener::Type::OnItemDoubleClick);
+      this.actionListeners.back().onItemDoubleClick = std::move(callback);
+    }
+
+    friend struct ListBoxItem;
+    static ListBoxStyle defaultStyle;
+
+    ListBoxStyle style;
+
+  private:
+    i32 dragIndex = -1;
+    bool wrapping = false;
+    bool enableDrag = false;
+    bool handleMouseWheel = true;
+    bool selectNextOnEraseOfSelected = false;
+  public:
+    bool selectAsReactionToSearch = true;
+    VerticalScrollPane itemHolder;
+  private:
+    std::Vector<ListBoxItem> items;
+
+    agui::Color newItemColor;
+
+    // Select by typing properties
+    bool selectByTyping = false;
+    f64 lastKeyTimestamp = 0;
+    std::String searchText;
+
+    KeyboardInputBlockerBase* keyboardInputBlocker = nullptr;
+    KeyboardInputBlockType keyboardBlockType = KeyboardInputBlockType::None;
+  };
+}
+
+namespace agui
+{
+  ListBoxStyle ListBox::defaultStyle;
+
+  implicit ListBox::ListBox(const ListBoxStyle* defaultStyle)
+    : style(&this, defaultStyle)
+    , itemHolder(this.style.getScrollPaneStyle())
+  {
+    this << this.itemHolder;
+    this.itemHolder.contentFlow.setFocusParentWhenNotFocusable(true);
+    this.itemHolder.setFocusParentWhenNotFocusable(true);
+    this.setFocusable(true);
+    this.keepFocusWhenClickingOutsideOnNonFocusableWidget();
+  }
+
+  void ListBox::onItemSelect(GenericTargetable* owner, std::Function<void(i32 index, bool leftClick)> callback)
+  {
+    this.actionListeners.emplace_back(owner, Listener::Type::OnItemSelect);
+    this.actionListeners.back().onItemSelect = std::move(callback);
+  }
+}

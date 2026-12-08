@@ -1,0 +1,157 @@
+namespace agui
+{
+  class LayoutButton : public Button
+  {
+  public:
+    implicit LayoutButton(GuiDirection guiDirection, const ButtonStyle* parentStyle = &Button::defaultStyle)
+      : Button(parentStyle)
+      , direction(guiDirection)
+      , layout(this.direction == GuiDirection::Horizontal ?
+                    static_cast<agui::Layout*>(new agui::HorizontalFlow()) :
+                    static_cast<agui::Layout*>(new agui::VerticalFlow()))
+    {
+      this.layout->autoDestructWhenRemovedFromParent();
+      this.addPrivateChild(this.layout);
+    }
+
+    virtual bool empty() const override { return this.layout->empty(); }
+    virtual void add(Widget* widget) override { this.layout->add(widget); }
+    virtual void insert(Widget* widget, u32 index) override { this.layout->insert(widget, index); }
+    virtual void addFront(Widget* widget) override { this.layout->addFront(widget); }
+
+    virtual void remove(Widget* widget, KeepWidgetAlive keepWidgetAlive = KeepWidgetAlive::False) override
+    {
+       if (this.layout->containsChildWidget(widget))
+        this.layout->remove(widget, keepWidgetAlive);
+      else
+        Widget::remove(widget, keepWidgetAlive);
+    }
+
+    virtual void clear() override { this.layout->clear(); }
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      super::setSize(width, height, setSizeInfo);
+      i32 oldContentHeight = this.getContentSize().height;
+      i32 oldContentWidth = this.getContentSize().width;
+      this.layout->setSize(oldContentWidth, oldContentHeight, setSizeInfo);
+
+      if (oldContentHeight > this.layout->getHeight() &&
+          (this.canShrink(setSizeInfo.reactionToSetSize) || setSizeInfo.vertical == Change::Nothing))  // content is smaller than required, make this also smaller, but not smaller than natural height
+        super::setSize(this.getWidth(), std::max(this.layout->getHeight() + this.getVerticalPaddings(), this.style.getNaturalHeight()), setSizeInfo);
+      else if (oldContentHeight < this.layout->getHeight())
+        super::setSize(this.getWidth(), this.layout->getHeight() + this.getVerticalPaddings(), setSizeInfo); // result size is bigger, just enlarge this
+
+      if (oldContentWidth > this.layout->getWidth() && this.canShrink(setSizeInfo.reactionToSetSize)) // content is smaller than required, make this also smaller, but not smaller than natural width
+        super::setSize(std::max(this.layout->getWidth() + this.getHorizontalPaddings(), this.style.getNaturalWidth()), this.getHeight(), setSizeInfo);
+      else if (oldContentWidth < this.layout->getWidth())
+        super::setSize(this.layout->getWidth() + this.getHorizontalPaddings(), this.getHeight(), setSizeInfo); // result width is bigger, just enlarge this
+    }
+
+    virtual void changeClickState(Clickable::ClickState state) override
+    {
+      // Skip calling Button::changeClickState because it assumes the button contains a Label.
+      this.Clickable::changeClickState(state);
+    }
+
+    // Nothing in the layout will be selectable, as all the actions need to be related to this button
+    virtual Widget* getWidgetUnderMouse(Point, Point, Rectangle, TransparentValue) override { return &this; }
+
+    virtual void resizeToContents() override
+    {
+      if (this.layout->isVisible())
+        this.setContentSizeInternal(std::max(this.layout->getWidth(), this.style.getNaturalWidth() - this.getHorizontalPaddings()),
+                                    std::max(this.layout->getHeight(), this.style.getNaturalHeight() - this.getVerticalPaddings()));
+      else
+        this.setContentSizeInternal(this.style.getNaturalWidth() - this.getHorizontalPaddings(),
+                                    this.style.getNaturalHeight() - this.getVerticalPaddings());
+      Dimension contentSize = this.getContentSize();
+
+      // limited by the style max width/height
+      if (contentSize != this.layout->getSize() && this.layout->isVisible())
+      {
+        i32 originalWidth = this.layout->getWidth();
+        i32 originalHeight = this.layout->getHeight();
+        SetSizeInfo setSizeInfo(Change::Nothing, Change::Nothing);
+        i32 targetWidth = this.layout->getWidth();
+        i32 targetHeight = this.layout->getHeight();
+
+        if (contentSize.width > this.layout->getWidth())
+        {
+          if (this.layout->isHorizontallyStretchable())
+          {
+            setSizeInfo.horizontal = Change::Stretching;
+            targetWidth = contentSize.width;
+          }
+        }
+        else if (contentSize.width < this.layout->getWidth())
+        {
+          setSizeInfo.horizontal = Change::Squashing;
+          targetWidth = contentSize.width;
+        }
+
+        if (contentSize.height > this.layout->getHeight())
+        {
+          if (this.layout->isVerticallyStretchable())
+          {
+            setSizeInfo.vertical = Change::Stretching;
+            targetHeight = contentSize.height;
+          }
+        }
+        else if (contentSize.height < this.layout->getHeight())
+        {
+          setSizeInfo.vertical = Change::Squashing;
+          targetHeight = contentSize.height;
+        }
+        if (this.layout->getSize() != Dimension(targetWidth, targetHeight))
+          this.layout->setSize(targetWidth, targetHeight, setSizeInfo);
+
+        if (this.layout->getWidth() != originalWidth ||
+            this.layout->getHeight() != originalHeight)
+        {
+          i32 desiredWidth = std::max(this.layout->getWidth(), this.style.getNaturalWidth() - this.getHorizontalPaddings());
+          i32 desiredHeight = std::max(this.layout->getHeight(), this.style.getNaturalHeight() - this.getVerticalPaddings());
+          this.setContentSizeInternal(desiredWidth, desiredHeight);
+        }
+        i32 x = 0, y = 0;
+
+        agui::HorizontalAlign horizontalAlign = this.style.getHorizontalAlign();
+        if (horizontalAlign != agui::HorizontalAlign::Left)
+        {
+          i32 extraHorizontalSize = this.getContentSize().width - this.layout->getWidth();
+          if (extraHorizontalSize > 0)
+            if (horizontalAlign == agui::HorizontalAlign::Right)
+              x = this.getContentSize().width - this.layout->getWidth();
+            else if (horizontalAlign == agui::HorizontalAlign::Center)
+              x = (this.getContentSize().width - this.layout->getWidth()) / 2;
+        }
+
+        agui::VerticalAlign verticalAlign = this.style.getVerticalAlign();
+        if (verticalAlign != agui::VerticalAlign::Top)
+        {
+          i32 extraVerticalSize = this.getContentSize().height - this.layout->getHeight() - y;
+          if (extraVerticalSize > 0)
+            if (verticalAlign == agui::VerticalAlign::Bottom)
+              y = this.getContentSize().height - this.layout->getHeight();
+            else if (verticalAlign == agui::VerticalAlign::Center)
+              y = (this.getContentSize().height - this.layout->getHeight()) / 2;
+        }
+        if (this.layout->getLocation() != agui::Point(x, y))
+          this.layout->setLocation(x, y);
+      }
+    }
+
+    VerticalFlow* getVerticalFlow()
+    {
+      return this.direction == GuiDirection::Vertical ? static_cast<VerticalFlow*>(this.layout) : nullptr;
+    }
+
+    HorizontalFlow* getHorizontalFlow()
+    {
+      return this.direction == GuiDirection::Horizontal ? static_cast<HorizontalFlow*>(this.layout) : nullptr;
+    }
+
+    GuiDirection direction;
+    Layout* layout;
+  };
+}

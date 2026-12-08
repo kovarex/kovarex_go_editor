@@ -1,0 +1,67 @@
+namespace agui
+{
+  class Line : public Widget
+  {
+  public:
+    Line() = delete;
+  protected:
+    implicit Line(GuiDirection direction, const LineStyle* parentStyle = &Line::defaultStyle)
+      : style(&this, parentStyle)
+      , direction(direction)
+    {
+      if (direction == GuiDirection::Horizontal)
+        this.style.setHorizontallyStretchable();
+      else
+        this.style.setVerticallyStretchable();
+    }
+
+    virtual void resizeToContents() override
+    {
+      if (this.direction == GuiDirection::Horizontal)
+        this.setSize(this.isHorizontallyStretchable() ? 0 : this.style.getNaturalWidth(),
+                     this.style.getBorder()->lineWidth + this.getVerticalPaddings());
+      else
+        this.setSize(this.style.getBorder()->lineWidth + this.getHorizontalPaddings(),
+                     this.isVerticallyStretchable() ? 0 : this.style.getNaturalHeight());
+    }
+
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point&) override;
+  public:
+    virtual Style* getStyle() override { return &this.style; }
+
+    LineStyle style;
+    static LineStyle defaultStyle;
+
+  private:
+    GuiDirection direction;
+  };
+
+  class HorizontalLine : public Line
+  {
+  public:
+    implicit HorizontalLine(const LineStyle* parentStyle = &Line::defaultStyle)
+      : Line(GuiDirection::Horizontal, parentStyle) {}
+  };
+
+  class VerticalLine : public Line
+  {
+  public:
+    implicit VerticalLine(const LineStyle* parentStyle = &Line::defaultStyle)
+      : Line(GuiDirection::Vertical, parentStyle) {}
+  };
+}
+
+namespace agui
+{
+  LineStyle Line::defaultStyle;
+
+  void Line::paintComponent(const agui::PaintEvent& paintEvent, const agui::Point&)
+  {
+    if (!this.style.getBorder()->isSet)
+      return;
+    if (this.direction == GuiDirection::Horizontal)
+      this.style.getBorder()->drawHorizontalLine(paintEvent, Point(0, (this.getHeight() - this.style.getBorder()->lineWidth) / 2), this.getContentWidth());
+    else
+      this.style.getBorder()->drawVerticalLine(paintEvent, Point((this.getWidth() - this.style.getBorder()->lineWidth) / 2 , 0), this.getContentHeight());
+  }
+}

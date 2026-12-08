@@ -1,0 +1,151 @@
+// A minimal INI file: [sections] of `key = value` lines, with ; or # comments.
+// Sections and keys stay in the order they were read or set, so a saved file
+// reads the way it was written.
+
+class IniFile {
+public:
+  // False if the file can't be read. Lines that don't parse are skipped.
+  bool load(const std::filesystem::path& path)
+  {
+    std::InFileStream in(path.c_str());
+    if (!in) return false;
+
+    this.sections.clear();
+    std::String current;  // keys before any [section] go in the unnamed one
+    std::String line;
+    while (std::getline(in, line)) {
+      const std::StringView text = Trim(line);
+      if (text.empty() || text[0] == ';' || text[0] == '#') continue;
+
+      if (text.front() == '[' && text.back() == ']') {
+        current = Trim(text.substr(1, text.size() - 2));
+        continue;
+      }
+
+      const usize eq = text.find('=');
+      if (eq == std::StringView::npos) continue;
+      const std::StringView key = Trim(text.substr(0, eq));
+      if (key.empty()) continue;
+      this.set(current, key, std::String(Trim(text.substr(eq + 1))));
+    }
+    return true;
+  }
+
+  // Creates the folder if need be; `comment` goes at the top as ; lines.
+  // Writes a temporary file and renames it over the old one, so a crash
+  // mid-save can't leave half a file. False if it couldn't be written.
+  bool save(const std::filesystem::path& path, std::StringView comment = {}) const
+  {
+    std::ErrorCode error;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), error);
+
+    std::filesystem::path temp = path;
+    temp += ".tmp";
+    {
+      std::OutFileStream out(temp.c_str());
+      if (!out) return false;
+
+      while (!comment.empty()) {
+        const usize end = comment.find('\n');
+        out << "; " << comment.substr(0, end) << '\n';
+        comment = end == std::StringView::npos ? std::StringView{} : comment.substr(end + 1);
+      }
+
+      for (const Section& section : this.sections) {
+        if (section.entries.empty()) continue;
+        if (!section.name.empty()) out << "\n[" << section.name << "]\n";
+        for (const auto& [key, value] : section.entries) out << key << " = " << value << '\n';
+      }
+      out.flush();
+      if (!out) return false;
+    }
+
+    std::filesystem::rename(temp, path, error);
+    return !error;
+  }
+
+  // `fallback` when the key is missing or its value doesn't parse.
+  std::String getString(std::StringView section, std::StringView key, std::StringView fallback) const
+  {
+    const std::String* value = this.find(section, key);
+    return std::String(value ? std::StringView(*value) : fallback);
+  }
+
+  i32         getInt(std::StringView section, std::StringView key, i32 fallback) const
+  {
+    const std::String* value = this.find(section, key);
+    if (!value) return fallback;
+    i32 result = 0;
+    const char* end = value->data() + value->size();
+    const auto [ptr, error] = std::fromChars(value->data(), end, result);
+    return error == std::Errc() && ptr == end ? result : fallback;
+  }
+
+  bool        getBool(std::StringView section, std::StringView key, bool fallback) const
+  {
+    const std::String* value = this.find(section, key);
+    if (!value) return fallback;
+    if (*value == "true" || *value == "1") return true;
+    if (*value == "false" || *value == "0") return false;
+    return fallback;
+  }
+
+  // Every key of `section` with its value, in order; none if there is no such section.
+  std::Vector<std::Pair<std::String, std::String>> entries(std::StringView section) const
+  {
+    for (const Section& s : this.sections) {
+      if (s.name == section) return s.entries;
+    }
+    return {};
+  }
+
+  void set(std::StringView section, std::StringView key, std::String value)
+  {
+    Section& s = this.sectionNamed(section);
+    for (auto& [k, v] : s.entries) {
+      if (k == key) { v = std::move(value); return; }
+    }
+    s.entries.emplace_back(std::String(key), std::move(value));
+  }
+
+  void setInt(std::StringView section, std::StringView key, i32 value) { this.set(section, key, std::toString(value)); }
+  void setBool(std::StringView section, std::StringView key, bool value) { this.set(section, key, value ? "true" : "false"); }
+
+private:
+  struct Section {
+    std::String                                      name;
+    std::Vector<std::Pair<std::String, std::String>> entries;
+  };
+
+  const std::String* find(std::StringView section, std::StringView key) const
+  {
+    for (const Section& s : this.sections) {
+      if (s.name != section) continue;
+      for (const auto& [k, v] : s.entries) {
+        if (k == key) return &v;
+      }
+    }
+    return nullptr;
+  }
+
+  Section&           sectionNamed(std::StringView name)
+  {
+    for (Section& s : this.sections) {
+      if (s.name == name) return s;
+    }
+    this.sections.push_back(Section{ std::String(name), {} });
+    return this.sections.back();
+  }
+
+  std::Vector<Section> sections;
+};
+
+private std::StringView Trim(std::StringView s)
+{
+  constexpr std::StringView SPACE = " \t\r\n";
+  const usize first = s.find_first_not_of(SPACE);
+  if (first == std::StringView::npos) return {};
+  return s.substr(first, s.find_last_not_of(SPACE) - first + 1);
+}
+
+  // namespace

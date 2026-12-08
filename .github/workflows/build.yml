@@ -1,4 +1,4 @@
-# Builds the editor for Windows and Linux on every push to master and on every
+# Builds the editor with kpp (the release kpp-version names) for Windows and Linux on every push to master and on every
 # pull request, and runs the tests (tests/) on Linux. A push to master also
 # puts both up for download as the release "latest" -- replaced each time, so
 # it is always the newest commit's. The links stay the same:
@@ -29,69 +29,69 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      # FASTBuild is in the repository; build.cmd finds Visual Studio and the
-      # Windows SDK the runner has.
+      # kpp's release named in kpp-version: the zip brings its own clang, lld
+      # and Windows' libraries, so the runner needs nothing else.
+      - name: kpp
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content kpp-version -Raw).Trim()
+          gh release download $version --repo kovarex/kpp --pattern "kpp-*.zip" --dir kpp-release
+          if ($LASTEXITCODE -ne 0) { throw "kpp $version has no zip" }
+          Expand-Archive (Get-ChildItem kpp-release\*.zip)[0].FullName kpp-release\kpp
+          $exe = (Get-ChildItem -Recurse kpp-release\kpp -Filter kpp.exe)[0].FullName
+          "KPP=$exe" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          & $exe --version
       - name: Build
-        shell: cmd
-        run: fastbuild\build.cmd Release -noprogress
+        shell: powershell
+        run: |
+          & $env:KPP --no-server release
+          if ($LASTEXITCODE -ne 0) { throw "kpp release: exit $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: build/Release/kovarex_go_editor.exe
+          path: build/release/kovarex_go_editor.exe
           if-no-files-found: error
 
   linux:
-    # The oldest Ubuntu GitHub offers, so the program runs on anything with a
-    # glibc at least as new as 22.04's.
-    runs-on: ubuntu-22.04
+    # kpp's Linux release needs glibc 2.39, so Ubuntu 24.04, and the system's
+    # clang 19 and lld; the program then needs glibc 2.39 or later too.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install what GLFW needs
+      - name: Install clang, lld and what GLFW needs
         run: |
-          # Ubuntu 22.04's own g++ is 12, which Agui's constexpr trips up; 13
-          # comes from the toolchain PPA. (CMakeLists.txt links its runtime in,
-          # so the program still runs where only 22.04's is installed.)
-          # Launchpad, where the PPA is, now and then answers 503 for a while.
-          # apt then only warns, and "g++-13", not found as a package, is taken
-          # as a pattern and matches other packages -- so the install goes
-          # through without the compiler, and cmake fails on it later. Hence
-          # each download is retried, and the whole install is tried again,
-          # until g++-13 really is there.
-          for attempt in 1 2 3 4 5; do
-            sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test || true
-            sudo apt-get -o Acquire::Retries=5 update || true
-            sudo apt-get -o Acquire::Retries=5 install -y cmake pkg-config gcc-13 g++-13 libx11-dev libxrandr-dev \
-                 libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev xvfb libgl1-mesa-dri || true
-            if command -v gcc-13 && command -v g++-13; then
-              exit 0
-            fi
-            echo "::warning::g++-13 not installed (attempt $attempt), the PPA is probably down; trying again in a minute"
-            sleep 60
-          done
-          echo "::error::Couldn't install g++-13 from ppa:ubuntu-toolchain-r/test (Launchpad unavailable?)"
-          exit 1
-      - name: Build
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y clang-19 lld-19 libx11-dev libxrandr-dev \
+               libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev xvfb libgl1-mesa-dri
+          echo "KPP_CLANG=/usr/bin/clang-19" >> "$GITHUB_ENV"
+      - name: kpp
         env:
-          CXX: g++-13
-          CC: gcc-13
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/linux -j "$(nproc)" 2>&1 | tee build.log
-          [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
-          strip build/linux/kovarex_go_editor
-      # The compiler's errors on the run's page, without opening the log.
-      - name: Show the errors
-        if: failure()
+          gh release download "$(tr -d ' \r\n' < kpp-version)" --repo kovarex/kpp --pattern "kpp-*-linux-x86_64.tar.gz" --dir kpp-release
+          tar -xzf kpp-release/kpp-*-linux-x86_64.tar.gz -C kpp-release
+          kpp="$(find "$PWD/kpp-release" -type f -name kpp | head -n 1)"
+          echo "KPP=$kpp" >> "$GITHUB_ENV"
+          "$kpp" --version
+      - name: Build
         run: |
-          [ -f build.log ] || exit 0
-          grep -E "error" build.log | head -n 30 | sed 's/^/::error::/'
+          "$KPP" --no-server release
+          strip build/release/kovarex_go_editor
       # The tests click through the editor in its own window: here on a
       # virtual screen, drawn by Mesa's software OpenGL.
+      # In release and one test at a time, as the C++ build ran them: frames
+      # drawn by Mesa beside other test processes can take longer than a
+      # double-click's 0.2 s. (Release also links the C libraries the release
+      # build made, which kpp 0.2.2366's --test does not build itself:
+      # kovarex/kpp#313.)
       - name: Test
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" build/linux/kovarex_go_editor_tests --no-colors
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release -- --jobs 1
       # A tarball rather than the bare file, which would lose being executable.
       - name: Pack
-        run: tar -czf kovarex_go_editor-linux-x64.tar.gz -C build/linux kovarex_go_editor
+        run: tar -czf kovarex_go_editor-linux-x64.tar.gz -C build/release kovarex_go_editor
       - uses: actions/upload-artifact@v4
         with:
           name: linux

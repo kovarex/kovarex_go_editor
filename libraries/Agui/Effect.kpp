@@ -1,0 +1,6 @@
+namespace agui
+{
+  class Effect
+  {
+  };
+}

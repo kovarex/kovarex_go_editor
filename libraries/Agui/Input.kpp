@@ -1,0 +1,92 @@
+namespace agui
+{
+  /** Should implement:
+   *
+   * A method to receive a back end specific event and convert it
+   * to MouseInput or KeyboardInput.
+   *
+   * getTime (default uses ::clock)
+   *
+   * Should respect:
+   *
+   * isMouseEnabled
+   * isKeyboardEnabled */
+  class Input
+  {
+  public:
+    enum class PlayerInputMethod: u8
+    {
+      KeyboardAndMouse,
+      GameController
+    };
+
+  protected:
+    Input()
+      : startTime(::clock() / CLOCKS_PER_SEC)
+    {}
+  public:
+    virtual ~Input();
+    /** Called by the Gui in its logic loop. Used for non event driven back ends. */
+    virtual void pollInput() {}
+    /** Pushes a mouse event which will be dequeued and processed in the next logic loop. */
+    void pushMouseEvent(const MouseInput& input) { this.mouseEvents.push(input); }
+    /** Pushes a keyboard event which will be dequeued and processed in the next logic loop. */
+    void pushKeyboardEvent(const KeyboardInput& input) { this.keyboardEvents.push(input); }
+    bool isMouseQueueEmpty() const { return this.mouseEvents.empty(); }
+    bool isKeyboardQueueEmpty() const { return this.keyboardEvents.empty(); }
+
+    /** Called by the Gui to process the event.
+     * @return The keyboard event information and removes it from the queue. */
+    KeyboardInput dequeueKeyboardInput()
+    {
+      if (this.isKeyboardQueueEmpty())
+        throw Exception("Keyboard queue is empty!");
+
+      KeyboardInput currentKeyInput = this.keyboardEvents.front();
+      this.keyboardEvents.pop();
+      return currentKeyInput;
+    }
+
+    /** Called by the Gui to process the event.
+     * @return The mouse event information and removes it from the queue. */
+    MouseInput dequeueMouseInput()
+    {
+      if (this.isMouseQueueEmpty())
+        throw Exception("Mouse queue is empty!");
+
+      MouseInput currentMouseInput = this.mouseEvents.front();
+      this.mouseEvents.pop();
+      return currentMouseInput;
+    }
+
+    /** @return The amount of time the application has been running in seconds. */
+    virtual f64 getTime() const { return (::clock() / CLOCKS_PER_SEC) - this.startTime; }
+    void setKeyboardEnabled(bool enabled) { this.keyboardEnabled = enabled; }
+    void setMouseEnabled(bool enabled) { this.mouseEnabled = enabled; }
+    bool isMouseEnabled() const { return this.mouseEnabled; }
+    bool isKeyboardEnabled() const { return this.keyboardEnabled; }
+    virtual ImeCompositionInfo getImeCompositionInfo() const { return ImeCompositionInfo(); }
+    virtual void updateTextInput(const TextInputInfo&) {};
+    virtual PlayerInputMethod getInputMethod() = 0;
+
+    virtual void resetState()
+    {
+      while (!this.keyboardEvents.empty())
+        this.keyboardEvents.pop();
+      while (!this.mouseEvents.empty())
+        this.mouseEvents.pop();
+    }
+
+  private:
+    f64 startTime;
+    std::Queue<MouseInput> mouseEvents;
+    std::Queue<KeyboardInput> keyboardEvents;
+    bool mouseEnabled = true;
+    bool keyboardEnabled = true;
+  };
+}
+
+namespace agui
+{
+  Input::~Input() = default;
+}

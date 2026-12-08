@@ -1,0 +1,65 @@
+suite SetupTools
+{
+  test EachColourHasItsTool
+  {
+    TestScenarioGui scenario;
+    ui::EditorView& editor = scenario.app().interface().editor();
+
+    // Each puts down its own colour, and the other with Shift.
+    editor.run(ToolCommand(Tool::SetupBlack));
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(4, 3, GuiControl::Shift);
+    editor.run(ToolCommand(Tool::SetupWhite));
+    scenario.clickPoint(5, 3);
+    scenario.clickPoint(6, 3, GuiControl::Shift);
+    require(scenario.stone(3, 3) == Stone::Black);
+    require(scenario.stone(4, 3) == Stone::White);
+    require(scenario.stone(5, 3) == Stone::White);
+    require(scenario.stone(6, 3) == Stone::Black);
+    require(scenario.game().moveNumber() == 0);
+
+    // A click on a stone of the tool's colour takes it off.
+    scenario.clickPoint(5, 3);
+    require(scenario.stone(5, 3) == Stone::None);
+
+    // Clear takes off the one clicked.
+    scenario.clickSelectText("Clear");
+    scenario.clickPoint(3, 3);
+    require(scenario.stone(3, 3) == Stone::None);
+    require(scenario.stone(4, 3) == Stone::White);
+  }
+
+  test ClearAllTakesOffEverySetUpStone
+  {
+    TestScenarioGui scenario;
+    ui::EditorView& editor = scenario.app().interface().editor();
+    scenario.clickPoint(10, 10);  // a move: it stays
+    editor.run(ToolCommand(Tool::SetupBlack));
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15, GuiControl::Shift);
+
+    scenario.clickSelectText("Clear all");
+    require(scenario.stone(3, 3) == Stone::None);
+    require(scenario.stone(15, 15) == Stone::None);
+    require(scenario.stone(10, 10) == Stone::Black);
+
+    // One edit: one undo brings both back.
+    require(scenario.game().undo());
+    require(scenario.stone(3, 3) == Stone::Black);
+    require(scenario.stone(15, 15) == Stone::White);
+
+    // Nothing to clear, and it says so.
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15, GuiControl::Shift);
+    scenario.clickSelectText("Clear all");
+    require(scenario.shows("There are no set-up stones to clear."));
+  }
+
+  test TheControlsPageListsThem
+  {
+    TestScenarioGui scenario;
+    scenario.clickSelectText("Controls");
+    require(scenario.shows("White set-up stones"));
+    require(scenario.shows("Clear all set-up stones"));
+  }
+}

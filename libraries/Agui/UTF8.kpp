@@ -1,0 +1,298 @@
+namespace agui
+{
+  /** Set of useful UTF8 methods.
+   * Most methods are template so this class is not DLL exported. It is inline. */
+  class UTF8 {
+  public:
+    /** Moves the iterator to next unicode character in the string.
+     * @return Number of bytes skipped. */
+    template<typename Iterator1, typename Iterator2>
+    inline static usize bringToNextUnichar(Iterator1& it,
+                                           const Iterator2& last)
+    {
+      if (it == last)
+        return 0;
+      u8 c;
+      usize res = 1;
+      for (++it; last != it; ++it, ++res)
+      {
+        c = *it;
+        if (!(c & 0x80) || ((c & 0xC0) == 0xC0))
+          break;
+      }
+
+      return res;
+    }
+
+    inline static usize bringToNextUnichar(usize& index, const std::String& str)
+    {
+      return This::bringToNextUnichar(index, std::StringView(str));
+    }
+
+    /** Moves the iterator to next unicode character in the string.
+     * @return Number of bytes skipped. */
+    inline static usize bringToNextUnichar(usize& index,
+                                           std::StringView str)
+    {
+      if (index >= str.length())
+        return 0;
+      u8 c;
+      usize res = 1;
+      for (++index; index < str.length(); ++index, ++res)
+      {
+        c = str[index];
+        if (!(c & 0x80) || ((c & 0xC0) == 0xC0))
+          break;
+      }
+
+      return res;
+    }
+
+    /** Moves the iterator to previous unicode character in the string.
+     * @return Number of bytes skipped. */
+    template<typename Iterator1, typename Iterator2>
+    inline static usize bringToPrevUnichar(Iterator1& it,
+                                           const Iterator2& last)
+    {
+      if (it == last)
+        return 0;
+      u8 c;
+      usize res = 1;
+      for (--it; last != it; --it, ++res)
+      {
+        c = *it;
+        if (!(c & 0x80) || ((c & 0xC0) == 0xC0))
+          break;
+      }
+
+      return res;
+    }
+
+    inline static usize bringToPrevUnichar(usize& index, const std::String& str)
+    {
+      return This::bringToPrevUnichar(index, std::StringView(str));
+    }
+
+    /** Moves the iterator to previous unicode character in the string.
+     * @return Number of bytes skipped. */
+    inline static usize bringToPrevUnichar(usize& index,
+                                           std::StringView str)
+    {
+      if (index == 0)
+        return 0;
+      u8 c;
+      usize res = 1;
+      for (--index; index > 0; --index, ++res)
+      {
+        c = str[index];
+        if (!(c & 0x80) || ((c & 0xC0) == 0xC0))
+          break;
+      }
+
+      return res;
+    }
+
+    /** Moves the iterator forward by count UTF8 characters.
+     * @return Number of bytes skipped. */
+    template<typename Iterator>
+    inline static usize multIncUtf8StringIterator(Iterator& it,
+                                                  const Iterator& last, usize count)
+    {
+      usize res = 0;
+      for (usize i = 0; i < count; i++)
+      {
+        if (it == last)
+          break;
+        res += This::bringToNextUnichar(it, last);
+      }
+
+      return res;
+    }
+
+    /** Moves the iterator to the first UTF8 character.
+     * @return Number of bytes skipped. */
+    template<typename Iterator1, typename Iterator2>
+    inline static usize _decUtf8StringIterator(Iterator1& it,
+                                               const Iterator2& first)
+    {
+      if (it == first)
+        return 0;
+      usize res = 1;
+      u8 c;
+      --it;
+      for (; first != it; --it, ++res)
+      {
+        c = *it;
+        if (!(c & 0x80) || ((c & 0xC0) == 0xC0))
+          break;
+      }
+
+      return res;
+    }
+
+    /** Moves the iterator forward by count UTF8 characters.
+     * @return Iterator. */
+    template<typename Iterator>
+    inline static Iterator getMultIncUtf8StringIterator(Iterator it,
+                                                        const Iterator& last, usize count)
+    {
+      This::multIncUtf8StringIterator(it, last, count);
+      return it;
+    }
+
+    /** Moves the iterator to the specified position.
+     * @return Iterator. */
+    inline static std::String::iterator positionToIterator(std::String& str, usize pos)
+    {
+      std::String::iterator res = str.begin();
+      This::multIncUtf8StringIterator(res, str.end(), pos);
+      return res;
+    }
+
+    /** Moves the iterator to the specified position.
+     * @return Iterator. */
+    inline static std::StringView::iterator positionToIterator(std::StringView str, usize pos)
+    {
+      std::StringView::iterator res = str.begin();
+      This::multIncUtf8StringIterator(res, str.end(), pos);
+      return res;
+    }
+
+    /** @return The number of UTF8 characters in this string. */
+    inline static usize length(const std::StringView str)
+    {
+      usize res = 0;
+      auto it = str.begin();
+      auto end = str.end();
+      for (; it != end; This::bringToNextUnichar(it, end))
+        res++;
+
+      return res;
+    }
+
+    /** @return The UTF8 sub string. All values are in UTF8 characters.
+     * The returned substring is from start to start + n UTF8 characters. */
+    inline static std::String subStr(std::StringView str, usize start,
+                                     usize n = (usize)-1)
+    {
+      if (n == (usize)-1)
+        return std::String(This::positionToIterator(str, start), str.end());
+      else
+        return std::String(
+          This::positionToIterator(str, start),
+          This::positionToIterator(str, start + n));
+    }
+
+    /** @return The UTF8 sub string. All values are in UTF8 characters.
+     * The returned substring is from start to start + n UTF8 characters. */
+    inline static std::StringView stringViewSubStr(std::StringView str, usize start,
+                                                   usize n = (usize)-1)
+    {
+      auto startIt = This::positionToIterator(str, start);
+      auto endIt = str.end();
+
+      if (n != (usize)-1)
+        endIt = This::positionToIterator(str, start + n);
+
+      return std::StringView(str.data() + std::distance(str.begin(), startIt), std::distance(startIt, endIt));
+    }
+
+    /** Erases just like a normal string but values are in UTF8 characters, not bytes. */
+    inline static void erase(std::String& str, usize start, usize n = (usize)-1)
+    {
+      std::String::iterator startIt = This::positionToIterator(str, start);
+      std::String::iterator endIt = This::getMultIncUtf8StringIterator(startIt, str.end(), n);
+
+      str.erase(startIt, endIt);
+    }
+
+    /** Inserts just like a normal string but values are in UTF8 characters, not bytes. */
+    inline static void insert(std::String& str, usize start, const std::String& s)
+    {
+      std::String::iterator it = This::positionToIterator(str, start);
+      str.insert(it, s.begin(), s.end());
+    }
+
+    /** @return The number of bytes the UTF32 encoded character 'c' will occupy in UTF8 form. */
+    inline static usize getUnicharLength(i32 c)
+    {
+      usize uc = c;
+
+      if (uc <= 0x7f)
+        return 1;
+      if (uc <= 0x7ff)
+        return 2;
+      if (uc <= 0xffff)
+        return 3;
+      if (uc <= 0x10ffff)
+        return 4;
+      /* The rest are illegal. */
+      return 0;
+    }
+
+    /** @return The number of bytes written to outputChars.
+     * outputChars should have enough room for the number of bytes + nullptr.
+     * Usually 5 bytes is enough. */
+    inline static usize encodeUtf8(char outputChars[], i32 inputUnichar)
+    {
+      usize uc = inputUnichar;
+
+      if (uc <= 0x7f)
+      {
+        outputChars[0] = static_cast<char>(uc);
+        return 1;
+      }
+
+      if (uc <= 0x7ff)
+      {
+        outputChars[0] = 0xC0 | ((uc >> 6) & 0x1F);
+        outputChars[1] = 0x80 | (uc & 0x3F);
+        return 2;
+      }
+
+      if (uc <= 0xffff)
+      {
+        outputChars[0] = 0xE0 | ((uc >> 12) & 0x0F);
+        outputChars[1] = 0x80 | ((uc >> 6) & 0x3F);
+        outputChars[2] = 0x80 | (uc & 0x3F);
+        return 3;
+      }
+
+      if (uc <= 0x10ffff)
+      {
+        outputChars[0] = 0xF0 | ((uc >> 18) & 0x07);
+        outputChars[1] = 0x80 | ((uc >> 12) & 0x3F);
+        outputChars[2] = 0x80 | ((uc >> 6) & 0x3F);
+        outputChars[3] = 0x80 | (uc & 0x3F);
+        return 4;
+      }
+
+      /* Otherwise is illegal. */
+      return 0;
+    }
+
+    inline static usize getByteIndexFromCharIndex(usize charIndex, const std::String& text)
+    {
+      usize byteIndex = 0;
+      for (usize currentChar = 0; currentChar < charIndex; currentChar++)
+      {
+        [[maybe_unused]] usize charLength = UTF8::bringToNextUnichar(byteIndex, text);
+        assert(charLength >= 1);
+      }
+      return byteIndex;
+    }
+
+    inline static usize getCharIndexFromByteIndex(usize byteIndex, const std::String& text)
+    {
+      usize charIndex = 0;
+      usize currentByteIndex = 0;
+      while (currentByteIndex < byteIndex)
+      {
+        [[maybe_unused]] usize charLength = UTF8::bringToNextUnichar(currentByteIndex, text);
+        assert(charLength >= 1);
+        charIndex++;
+      }
+      return charIndex;
+    }
+  };
+}

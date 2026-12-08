@@ -1,0 +1,954 @@
+namespace agui
+{
+  using HorizontalScrollBar = ScrollBar<HorizontalPolicy>;
+  using VerticalScrollBar = ScrollBar<VerticalPolicy>;
+}
+
+namespace agui
+{
+/** ScrollPane to scroll an area that is larger than the size of the widget.
+ * The scrollPane works exactly the same as FlowLayout, unless the style.maximalHeight/maximalWidth is set and
+ * the contents doesn't fit it */
+  class ScrollPane : public Widget
+  {
+  public:
+    virtual i32 maximumVerticalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return 0;
+      if (this.vScrollPolicy == ScrollPolicy::Never)
+       return std::min(this.contentFlow.maximumVerticalSquashSize(), this.getHeight() - this.style.getMinimalHeight());
+      return this.getHeight() - this.style.getMinimalHeight();
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      if (this.style.isHorizontallySquashable() == StretchRule::Off)
+        return 0;
+      if (this.hScrollPolicy == ScrollPolicy::Never)
+      {
+        i32 unusedSize = this.getSizeForContent(true).width - this.contentFlow.getWidth();
+        return std::min(std::max(0, this.contentFlow.maximumHorizontalSquashSize() + unusedSize), this.getWidth() - this.style.getMinimalWidth());
+      }
+      return this.getWidth() - this.style.getMinimalWidth();
+    }
+
+    implicit ScrollPane(const ScrollPaneStyle* parentStyle = &ScrollPane::defaultStyle)
+      : style(&this, parentStyle)
+      , contentFlow(this.style.getVerticalFlowStyle())
+      , horizontalScrollBar(this.style.getHorizontalScrollBarStyle())
+      , verticalScrollBar(this.style.getVerticalScrollBarStyle())
+    {
+      this.addPrivateChild(&this.contentFlow);
+      this.addPrivateChild(&this.horizontalScrollBar);
+      this.addPrivateChild(&this.verticalScrollBar);
+      this.horizontalScrollBar.onSliderMove(&this,[&this](f64 sliderValue)
+      {
+        this.contentFlow.setLocation(-sliderValue, this.contentFlow.getLocation().y);
+        this.rememberedHorizontalPosition = sliderValue;
+        this.centerOrdered = false;
+      });
+      this.verticalScrollBar.onSliderMove(&this, [&this](f64 sliderValue)
+      {
+        this.contentFlow.setLocation(this.contentFlow.getLocation().x, -sliderValue);
+        this.rememberedVerticalPosition = sliderValue;
+        this.centerOrdered = false;
+      });
+
+      this.updateScrollBars();
+      this.setWheelScrollRate(Gui::wheelScrollRate);
+    }
+
+    ScrollPane(const ScrollPane&) = delete;
+    ~ScrollPane() {}
+    void operator=(const ScrollPane&) = delete;
+
+    virtual void updateScrollBars()
+    {
+      this.checkScrollPolicy();
+      this.resizeScrollBarssToPolicy();
+      this.adjustScrollBarRanges();
+      this.checkScrollPositions();
+    } // Checks the policy, resizes the scroll bars, and adjusts the ranges.
+
+    virtual ScrollPane* asScrollPane() override { return &this; }
+    virtual const ScrollPane* asScrollPane() const override { return &this; }
+  protected:
+    virtual void checkScrollPolicy()
+    {
+      bool horizontalScrollNeeded = this.isHScrollNeeded();
+      if (!horizontalScrollNeeded)
+        this.horizontalScrollBar.setValue(0); // reset the position, as the value will still be used to position the contents
+      this.horizontalScrollBar.setVisibleSilent(horizontalScrollNeeded);
+
+      bool verticalScrollNeeded = this.isVScrollNeeded();
+      if (!verticalScrollNeeded)
+        this.verticalScrollBar.setValue(0); // reset the position, as the value will still be used to position the contents
+      this.verticalScrollBar.setVisibleSilent(verticalScrollNeeded);
+    } // Enables or disables the ScrollBars based on the ScrollPolicy.
+
+    virtual void resizeScrollBarssToPolicy()
+    {
+      this.horizontalScrollBar.setLocation(-this.getLeftPadding(), this.getContentHeight() - this.horizontalScrollBar.getHeight() + this.getBottomPadding());
+
+      {
+        i32 verticalScrollX = this.getContentWidth() + this.getRightPadding();
+        if (!this.style.getScrollbarsGoOutside())
+          verticalScrollX -= this.verticalScrollBar.getWidth();
+        this.verticalScrollBar.setLocation(verticalScrollX, -this.getTopPadding());
+      }
+
+      bool horizontalSpaceNeeded = this.shouldReserveSpaceForHorizontalScrollbar();
+      bool verticalSpaceNeeded = this.verticalScrollBar.isVisible() || this.vScrollPolicy == ScrollPolicy::AutoAndReserveSpace;
+
+      if (horizontalSpaceNeeded && verticalSpaceNeeded)
+      {
+        this.horizontalScrollBar.style.setConstantWidth(this.getWidth() - this.verticalScrollBar.getWidth());
+        this.verticalScrollBar.style.setConstantHeight(this.getHeight() - this.horizontalScrollBar.getHeight());
+      }
+      else if (horizontalSpaceNeeded)
+        this.horizontalScrollBar.style.setConstantWidth(this.getWidth());
+      else if (verticalSpaceNeeded)
+        this.verticalScrollBar.style.setConstantHeight(this.getHeight());
+    } // Will resize the ScrollBars based on the policy.
+
+    virtual void adjustScrollBarRanges()
+    {
+      i32 extraH = 0;
+      i32 extraV = 0;
+
+      if (this.horizontalScrollBar.isVisible())
+        extraH += this.horizontalScrollBar.getHeight();
+
+      if (this.verticalScrollBar.isVisible())
+        extraV += this.verticalScrollBar.getWidth();
+
+      // set vertical value
+      this.verticalScrollBar.setRangeFromPage(this.getHeight() - extraH, this.getContentsHeight() + this.getVerticalPaddings());
+
+      // set horizontal value
+      this.horizontalScrollBar.setRangeFromPage(this.getWidth() - extraV, this.getContentsWidth() + this.getHorizontalPaddings());
+    } // Will adjust the ScrollBar ranges based on the content width and content height.
+
+    virtual void checkScrollPositions()
+    {
+      const bool hScrollVisible = this.horizontalScrollBar.isVisible();
+      const bool vScrollVisible = this.verticalScrollBar.isVisible();
+      this.rememberedVerticalPosition = std::max(this.rememberedVerticalPosition, this.verticalScrollBar.getValue());
+      this.rememberedHorizontalPosition = std::max(this.rememberedHorizontalPosition, this.horizontalScrollBar.getValue());
+      if (this.centerOrdered)
+        this.centerInternal();
+      if (!hScrollVisible && !vScrollVisible)
+        this.scrollToInternal(0, 0);
+      else if (!hScrollVisible)
+        this.scrollToInternal(0, this.verticalScrollBar.getValue());
+      else if (!vScrollVisible)
+        this.scrollToInternal(this.horizontalScrollBar.getValue(), 0);
+
+      if (vScrollVisible && this.rememberedVerticalPosition != 0)
+      {
+        this.verticalScrollBar.setValue(this.rememberedVerticalPosition);
+        this.scrollToInternal(this.horizontalScrollBar.getValue(), this.verticalScrollBar.getValue());
+      }
+
+      if (hScrollVisible && this.rememberedHorizontalPosition != 0)
+      {
+        this.horizontalScrollBar.setValue(this.rememberedHorizontalPosition);
+        this.scrollToInternal(this.horizontalScrollBar.getValue(), this.verticalScrollBar.getValue());
+      }
+    }
+
+    /** Uses arrow keys to scroll when another widget has focus.
+     * You can call this in the ScrollPane's keyDown and keyRepeat events if you need it when it is focused. */
+    virtual void keyAction(ExtendedKeyEnum key, bool shift)
+    {
+      (void)(shift);
+      switch (key)
+      {
+        case EXT_KEY_UP: this.scrollToV(this.verticalScrollBar.getValue() - this.getVKeyScrollRate());
+        case EXT_KEY_DOWN: this.scrollToV(this.verticalScrollBar.getValue() + this.getVKeyScrollRate());
+        case EXT_KEY_LEFT: this.scrollToH(this.horizontalScrollBar.getValue() - this.getHKeyScrollRate());
+        case EXT_KEY_RIGHT: this.scrollToH(this.horizontalScrollBar.getValue() + this.getHKeyScrollRate());
+        case EXT_KEY_PAGE_DOWN: this.scrollToV(this.verticalScrollBar.getValue() + this.verticalScrollBar.getLargeAmount());
+        case EXT_KEY_PAGE_UP: this.scrollToV(this.verticalScrollBar.getValue() - this.verticalScrollBar.getLargeAmount());
+        default:
+      }
+    }
+
+    virtual bool mouseWheelDown(const MouseEvent& mouseEvent) override
+    {
+      if (mouseEvent.shift() && this.horizontalScrollBar.isVisible())
+        return this.horizontalScrollBar.mouseWheelLeft(mouseEvent);
+      if (this.verticalScrollBar.isVisible())
+        return this.verticalScrollBar.mouseWheelDown(mouseEvent);
+      return super::mouseWheelDown(mouseEvent);
+    } // widget call
+
+    virtual bool mouseWheelUp(const MouseEvent& mouseEvent) override
+    {
+      if (mouseEvent.shift() && this.horizontalScrollBar.isVisible())
+        return this.horizontalScrollBar.mouseWheelRight(mouseEvent);
+      if (this.verticalScrollBar.isVisible())
+        return this.verticalScrollBar.mouseWheelUp(mouseEvent);
+      return super::mouseWheelUp(mouseEvent);
+    } // widget call
+
+    virtual bool mouseWheelLeft(const MouseEvent& mouseEvent) override
+    {
+      if (this.horizontalScrollBar.isVisible())
+        return this.horizontalScrollBar.mouseWheelLeft(mouseEvent);
+      return super::mouseWheelLeft(mouseEvent);
+    } // widget call
+
+    virtual bool mouseWheelRight(const MouseEvent& mouseEvent) override
+    {
+      if (this.horizontalScrollBar.isVisible())
+        return this.horizontalScrollBar.mouseWheelRight(mouseEvent);
+      return super::mouseWheelRight(mouseEvent);
+    } // widget call
+
+    virtual void recursivePaintChildrenInternal(bool enabled, Graphics* graphicsContext, const Point& absolutePosition) override
+    {
+      if (enabled)
+        enabled = this.isEnabled();
+
+      graphicsContext->setOffset(absolutePosition);
+      graphicsContext->setClippingRectangleToTheLastForced();
+      {
+        Rectangle rectangleToClip(Point(0, 0), this.getSize());
+        if (this.style.getScrollbarsGoOutside() && this.verticalScrollBar.isVisible())
+          rectangleToClip.width += this.verticalScrollBar.getWidth();
+        graphicsContext->pushClippingRect(&this, rectangleToClip);
+      }
+      this.paintBackground(PaintEvent(enabled, graphicsContext), absolutePosition);
+
+      const i32 leftPadding = this.getLeftPadding();
+      const i32 topPadding = this.getTopPadding();
+
+      if (this.horizontalScrollBar.isVisible())
+        this.horizontalScrollBar.recursivePaintChildren(enabled, graphicsContext, Point(absolutePosition, this.horizontalScrollBar.getLocation(), leftPadding, topPadding));
+      if (this.verticalScrollBar.isVisible())
+        this.verticalScrollBar.recursivePaintChildren(enabled, graphicsContext, Point(absolutePosition, this.verticalScrollBar.getLocation(), leftPadding, topPadding));
+
+      //rootAbsolutePosition.x += this->getLeftPadding();
+      //rootAbsolutePosition.y += this->getTopPadding();
+      graphicsContext->setOffset(absolutePosition);
+
+      //If the scroll pane is not activated and the flag is set in the style, we allow contentFlow to draw outside of this ScrollPane.
+      //This is useful when we have an outer draw style inside of contentFlow that we want to be visible
+      //The solution is not ideal but this can't be solved using extra_margin/padding_when_activated as it causes many layouting issues.
+      const bool isActiveDrawing = this.style.getAlwaysDrawBorders() || this.isActivated();
+      graphicsContext->pushClippingRect(&this, Rectangle(Point(0, 0), this.getSizeForContent(false, false)), isActiveDrawing || !this.style.shouldNotForceClippingRectForContents());
+      graphicsContext->setOffset(Point(absolutePosition.x + leftPadding, absolutePosition.y + topPadding));
+      this.paintComponent(PaintEvent(enabled, graphicsContext), absolutePosition);
+
+      if (this.contentFlow.isVisible())
+        this.contentFlow.recursivePaintChildren(enabled, graphicsContext, Point(absolutePosition, this.contentFlow.getLocation(), leftPadding, topPadding));
+      graphicsContext->popClippingRect();
+      if (isActiveDrawing)
+      {
+        graphicsContext->setOffset(absolutePosition);
+        if (graphicsContext->shadowView)
+          this.style.getGraphicalSet()->shadow.draw(PaintEvent(enabled, graphicsContext),
+                                                    Rectangle(Point(0, 0), this.getSizeForContent(false, false)),
+                                                    absolutePosition);
+      }
+      graphicsContext->popClippingRect();
+    }
+
+    void updatecontentFlowPosition()
+    {
+      this.contentFlow.setLocation(-this.horizontalScrollBar.getValue(), -this.verticalScrollBar.getValue());
+    }
+
+    virtual void recalculateClippingRect() const override
+    {
+       if (this.clippingRectangle)
+        return;
+      // Unlike every other widget, scroll pane clips its content, so the clipping widget is always equal to its size.
+      this.clippingRectangle = this.getSizeRectangle();
+      if (this.verticalScrollBar.isVisible() && this.style.getScrollbarsGoOutside())
+        this.clippingRectangle->width += this.verticalScrollBar.getWidth();
+    }
+
+  public:
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual void reapplySubStyles() override
+    {
+      this.contentFlow.style.setParent(this.style.getVerticalFlowStyle());
+      this.horizontalScrollBar.style.setParent(this.style.getHorizontalScrollBarStyle());
+      this.verticalScrollBar.style.setParent(this.style.getVerticalScrollBarStyle());
+    }
+
+    virtual void postDisplaySizeChanged() override
+    {
+      Widget::postDisplaySizeChanged();
+      this.updateScrollBars();
+    }
+
+    bool isPointVisible(const agui::Point& point) const
+    {
+      auto& contentLocation = this.contentFlow.getLocation();
+      return point.y + contentLocation.y >= 0 &&
+             point.y + contentLocation.y <= this.getHeight() &&
+             point.x + contentLocation.x >= 0 &&
+             point.x + contentLocation.x <= this.getWidth();
+    }
+
+    bool isAreaVisible(const agui::Rectangle& rectangle) const
+    {
+      return this.isPointVisible(rectangle.getLeftTop()) ||
+             this.isPointVisible(rectangle.getRightBottom());
+    } // Returns true if at least part of the are is visible.
+
+    virtual void flagAllChildrenForDestruction() override
+    {
+      Widget::flagAllChildrenForDestruction();
+      this.contentFlow.flagAllChildrenForDestruction();
+    } // Also flags the content Widget's children.
+
+    virtual void addFront(Widget* widget) override { this.contentFlow.addFront(widget); }
+    virtual void add(Widget* widget) override { this.contentFlow.add(widget); }
+    virtual void insert(Widget* widget, u32 index) override { this.contentFlow.insert(widget, index); }
+
+    virtual void remove(Widget* widget, KeepWidgetAlive keepWidgetAlive = KeepWidgetAlive::False) override
+    {
+      this.contentFlow.remove(widget, keepWidgetAlive);
+    }
+
+    virtual void swapChildren(usize index1, usize index2) override { this.contentFlow.swapChildren(index1, index2); }
+
+    i32 getContentsWidth() const
+    {
+      i32 width = 0;
+      for (const Widget* widget : this.contentFlow)
+        if (widget->isVisible())
+          width = std::max(width, widget->getRelativeRectangle().getRight() + widget->getRightMargin());
+      return width + this.contentFlow.getHorizontalPaddings();
+    }
+
+    i32 getContentsHeight() const
+    {
+      i32 height = 0;
+      for (const Widget* widget : this.contentFlow)
+        if (widget->isVisible())
+          height = std::max(height, widget->getRelativeRectangle().getBottom() + widget->getBottomMargin());
+      return height + this.contentFlow.getVerticalPaddings();
+    }
+
+    bool isHScrollNeeded() const
+    {
+      if (this.getHScrollPolicy() == ScrollPolicy::Never)
+        return false;
+      if (this.getHScrollPolicy() == ScrollPolicy::Always)
+        return true;
+      if (this.getContentsWidth() > this.getContentWidth())
+        return true;
+      if (this.getVScrollPolicy() != ScrollPolicy::Never &&
+          (this.getContentsHeight() > this.getContentHeight() &&
+           this.getContentsWidth() > (this.getContentWidth() - (this.style.getScrollbarsGoOutside() ? 0 : this.verticalScrollBar.getWidth()))))
+        return true;
+      return false;
+    } // @return True if the Horizontal Scrollbar is needed (Does not consider policy).
+
+    bool isVScrollNeeded() const
+    {
+      if (this.getVScrollPolicy() == ScrollPolicy::Never)
+        return false;
+      if (this.getVScrollPolicy() == ScrollPolicy::Always)
+        return true;
+
+      if (this.getContentsHeight() > this.getContentHeight())
+        return true;
+      if (this.getHScrollPolicy() != ScrollPolicy::Never &&
+          (this.getContentsWidth() > this.getContentWidth() &&
+           this.getContentsHeight() > (this.getContentHeight() - this.horizontalScrollBar.getHeight())))
+        return true;
+      return false;
+    } // @return if the Vertical Scrollbar is needed (Does not consider policy).
+
+    virtual bool handlesMouseWheel(bool isShiftDown) const override
+    {
+      return this.horizontalScrollBar.isVisible() || !isShiftDown && this.verticalScrollBar.isVisible();
+    }
+
+    void setHScrollPolicy(ScrollPolicy policy)
+    {
+      if (this.hScrollPolicy == policy)
+        return;
+
+      this.hScrollPolicy = policy;
+      this.updateScrollBars();
+      this.triggerResize();
+    }
+
+    void setVScrollPolicy(ScrollPolicy policy)
+    {
+      if (this.vScrollPolicy == policy)
+        return;
+
+      this.vScrollPolicy = policy;
+      this.updateScrollBars();
+      this.triggerResize();
+    }
+
+    ScrollPolicy getHScrollPolicy() const { return this.hScrollPolicy; }
+    ScrollPolicy getVScrollPolicy() const { return this.vScrollPolicy; }
+    i32 getVerticalScrollbarWidth() const { return this.verticalScrollBar.getWidth(); }
+
+    /** This will resize the content widget to the content width and height and update the scrollbars.
+     * Override this if that is not what you want. */
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      Widget::setSize(width, height, setSizeInfo);
+      this.updateScrollBars();
+      // when the flow is bigger than the scroll pane, it is solved by scroll bars
+      // but it can also happen that the flow is smaller then the size the scrollPane was resized to.
+      // in this case, we will stretch the content flow.
+      Dimension sizeForFlow(this.getSizeForContent(true));
+      if (sizeForFlow.width > this.contentFlow.getWidth() || sizeForFlow.height > this.contentFlow.getHeight())
+      {
+        i32 heightBefore = this.contentFlow.getHeight();
+        SetSizeInfo setSizeInfoParameter;
+        setSizeInfoParameter.reactionToSetSize = ReactionToSetSize::True;
+        if (sizeForFlow.width > this.contentFlow.getWidth())
+          setSizeInfoParameter.horizontal = Change::Stretching;
+        if (sizeForFlow.height > this.contentFlow.getHeight())
+          setSizeInfoParameter.vertical = Change::Stretching;
+        this.contentFlow.setSize(std::max(sizeForFlow.width, this.contentFlow.getWidth()),
+                                 std::max(sizeForFlow.height, this.contentFlow.getHeight()),
+                                 setSizeInfoParameter);
+
+        // widget (label for example), can decrease a height when stretched, this can cause the scroll bar to not be needed anymore,
+        // which can free more space for the content.
+        if (heightBefore != this.contentFlow.getHeight())
+        {
+          this.updateScrollBars();
+          Dimension sizeForFlow2 = this.getSizeForContent(true);
+          if (sizeForFlow2 != sizeForFlow)
+          {
+            sizeForFlow = sizeForFlow2;
+            this.contentFlow.setSize(std::max(sizeForFlow.width, this.contentFlow.getWidth()),
+                                     std::max(sizeForFlow.height, this.contentFlow.getHeight()));
+          }
+        }
+      }
+
+      // content flow was stretched (as this was stretched)
+      // but now this is squashed, so content flow should also get smaller to either its size, or new size of this scrollbar
+      // (whatever is bigger)
+      // this is to avoid weird empty scrollable space of the previous stretched height of the widget
+      if (sizeForFlow.height < this.contentFlow.getHeight() &&
+          this.contentFlow.isVerticallyStretchable() &&
+          this.contentFlow.getSizeBeforeStretching().height < this.contentFlow.getHeight())
+        this.contentFlow.setSize(this.contentFlow.getWidth(), std::max(this.contentFlow.getSizeBeforeStretching().height, sizeForFlow.height));
+
+      // The internals were stretched beyond their "natural size" and now I don't have enough of horizontal space
+      // (most often because of the scroll bar, but can be other reason.
+      // before extending my own size, I un-stretch the internals to fit the the scroll pane.
+      if (sizeForFlow.width < this.contentFlow.getWidth())
+        if (this.contentFlow.getSizeBeforeStretching().width <= sizeForFlow.width)
+          this.contentFlow.setSize(sizeForFlow.width, this.contentFlow.getHeight());
+        else if (this.contentFlow.isHorizontallySquashable())
+          if (i32 squashableSize = this.contentFlow.maximumHorizontalSquashSize())
+          {
+            const i32 heightBefore = this.contentFlow.getHeight();
+            const i32 newWidth = std::max(sizeForFlow.width, this.contentFlow.getWidth() - squashableSize);
+            this.contentFlow.setSize(newWidth,
+                                     heightBefore,
+                                     SetSizeInfo(Change::Squashing, Change::Nothing));
+
+            // widget (label for example), can increase in height when squashed
+            if (heightBefore < this.contentFlow.getHeight())
+            {
+              if (setSizeInfo.vertical == Change::Nothing)
+                Widget::setSize(newWidth, this.contentFlow.getHeight(), SetSizeInfo(Change::Nothing, Change::Stretching));
+
+              this.updateScrollBars();
+              Dimension sizeForFlow2 = this.getSizeForContent(true);
+              if (sizeForFlow2 != sizeForFlow)
+              {
+                sizeForFlow = sizeForFlow2;
+                this.contentFlow.setSize(std::max(sizeForFlow.width, this.contentFlow.getWidth()),
+                                         std::max(sizeForFlow.height, this.contentFlow.getHeight()));
+              }
+            }
+          }
+
+      if (sizeForFlow.width < this.contentFlow.getWidth() && this.shouldReserveSpaceForVerticalScrollbar())
+      {
+        i32 sizeWithProgressBar = this.contentFlow.getWidth() +
+                                  this.getHorizontalPaddings() +
+                                  this.verticalScrollBar.getWidth();
+        bool contentCouldFitBeforeStretching = sizeWithProgressBar <= sizeForFlow.width;
+
+        // This condition will get simplified once I narrow down all the possible situations through tests.
+        if ((setSizeInfo.maximalWidth == 0 || setSizeInfo.maximalWidth >= sizeWithProgressBar) &&
+            (this.getHScrollPolicy() == ScrollPolicy::Never &&
+             (!this.isHorizontallyStretchable() || !contentCouldFitBeforeStretching) &&
+             (!this.isHorizontallySquashable() || setSizeInfo.horizontal != Change::Squashing) ||
+             this.getHScrollPolicy() != ScrollPolicy::Never &&
+             setSizeInfo.horizontal != Change::Squashing &&
+             this.style.isHorizontallyStretchable() != StretchRule::On))
+          Widget::setSize(sizeWithProgressBar, height);
+        else if (this.getHScrollPolicy() == ScrollPolicy::Never)
+          this.contentFlow.setSize(sizeForFlow.width, this.contentFlow.getHeight());
+      }
+      this.updateScrollBars();
+    }
+
+    void scrollToMakeWidgetVisible(Widget* widget, ScrollMode scrollMode)
+    {
+      this.scrollToWidgetOnNextResize = widget;
+      this.scrollModeOfScrollToOnNextResize = scrollMode;
+      Gui::instance->callAfterResizeIsSattledAction(&this);
+    }
+
+    void scrollToMakeAreaVisible(Rectangle area, ScrollMode scrollMode)
+    {
+      this.scrollToAreaOnNextResize = area;
+      this.scrollModeOfScrollToOnNextResize = scrollMode;
+      Gui::instance->callAfterResizeIsSattledAction(&this);
+    }
+
+    void scrollToInternal(i32 x, i32 y)
+    {
+      if (this.horizontalScrollBar.isVisible())
+        this.horizontalScrollBar.setValue(x);
+      if (this.verticalScrollBar.isVisible())
+        this.verticalScrollBar.setValue(y);
+      this.updatecontentFlowPosition();
+    }
+
+    void scrollTo(i32 x, i32 y)
+    {
+      this.scrollToInternal(x, y);
+      this.rememberedHorizontalPosition = x;
+      this.rememberedVerticalPosition = y;
+      this.centerOrdered = false;
+    }
+
+    void scrollToH(i32 x)
+    {
+      this.horizontalScrollBar.setValue(x);
+      this.rememberedHorizontalPosition = x;
+      this.updatecontentFlowPosition();
+    }
+
+    void scrollToV(i32 y)
+    {
+      this.verticalScrollBar.setValue(y);
+      this.rememberedVerticalPosition = y;
+      this.updatecontentFlowPosition();
+    }
+
+    void scrollToBottom() { this.scrollToV(this.getMaxScrollV()); }
+    void scrollToTop() { this.scrollToV(0); }
+    i32 getCurrentScrollX() const { return this.horizontalScrollBar.getValue(); }
+    i32 getCurrentScrollY() const { return this.verticalScrollBar.getValue(); }
+    i32 getMinScrollH() const { return this.horizontalScrollBar.getMinValue(); }
+    i32 getMinScrollV() const { return this.verticalScrollBar.getMinValue(); }
+    i32 getMaxScrollH() const { return this.horizontalScrollBar.getMaxValue(); }
+    i32 getMaxScrollV() const { return this.verticalScrollBar.getMaxValue(); }
+    i32 getMaxUsefulScrollV() const { return this.verticalScrollBar.getMaxUsefulValue(); }
+
+    /** Sets how many values in addition to the actual delta mouse wheel,
+     * the vertical scrollbar will be moved when a mouse wheel event is triggered.
+     *
+     * The widget under the mouse has priority.
+     * If a widget like a ListBox consumes the event, it will scroll instead. */
+    virtual void setWheelScrollRate(i32 rate)
+    {
+      this.verticalScrollBar.setMouseWheelAmount(rate);
+      this.horizontalScrollBar.setMouseWheelAmount(rate);
+    }
+
+    virtual void keepVerticallyVisibleInScrollPane(i32 verticalPosition, i32 margin) override
+    {
+      if (verticalPosition - margin < 0)
+        this.scrollToV(verticalPosition - margin - this.contentFlow.getLocation().y);
+      else if (verticalPosition + margin > this.getHeight())
+        this.scrollToV(verticalPosition - this.contentFlow.getLocation().y - this.getHeight() + margin);
+      // no super call - we end the propagation
+    }
+
+    i32 getVerticalScrollPosition() { return this.verticalScrollBar.getValue(); }
+
+    /** @return How many values in addition to the actual delta mouse wheel,
+     * the vertical scrollbar will be
+     * moved when a mouse wheel event is triggered.
+     *
+     * The widget under the mouse has priority.
+     * If a widget like a ListBox consumes the event, it will scroll instead. */
+    virtual i32 getWheelScrollRate() const { return this.verticalScrollBar.getMouseWheelAmount(); }
+
+    virtual void setHKeyScrollRate(i32 rate)
+    {
+      this.hKeyScrollRate = rate;
+    } // Sets how many values the left and right keys will move the Horizontal Scrollbar.
+
+    virtual i32 getHKeyScrollRate() const
+    {
+      return this.hKeyScrollRate;
+    } // @return How many values the left and right keys will move the Horizontal Scrollbar.
+
+    virtual void setVKeyScrollRate(i32 rate)
+    {
+      this.vKeyScrollRate = rate;
+    } // Sets how many values the up and down keys will move the Vertical Scrollbar.
+
+    virtual i32 getVKeyScrollRate() const
+    {
+      return this.vKeyScrollRate;
+    } // @return How many values the up and down keys will move the Vertical Scrollbar.
+
+    void setHMinThumbSize(i32 size)
+    {
+      this.horizontalScrollBar.setMinThumbSize(size);
+    } // Sets the smallest the Horizontal thumb will ever be.
+
+    i32 getHMinThumbSize() const
+    {
+      return this.horizontalScrollBar.getMinThumbSize();
+    } // @return The smallest the Horizontal thumb will ever be.
+
+    void setVMinThumbSize(i32 size)
+    {
+      this.verticalScrollBar.setMinThumbSize(size);
+    } // Sets the smallest the Vertical thumb will ever be.
+
+    i32 getVMinThumbSize() const
+    {
+      return this.verticalScrollBar.getMinThumbSize();
+    } // @return The smallest the Vertical thumb will ever be.
+
+    virtual void resizeWidthToContents()
+    {
+      i32 vscroll = 0;
+      if (this.shouldReserveSpaceForVerticalScrollbar())
+        vscroll = this.verticalScrollBar.getWidth();
+
+      i32 newWidth = this.getHorizontalPaddings() + this.getContentsWidth() + vscroll;
+      if (newWidth != this.getWidth())
+        this.setSize(newWidth, this.getHeight());
+    } // Resizes the width so that the content width is fully seen without needing to scroll.
+
+    virtual void resizeHeightToContents()
+    {
+      i32 hscroll = 0;
+      if (this.shouldReserveSpaceForHorizontalScrollbar())
+        hscroll = this.horizontalScrollBar.getHeight();
+
+      i32 newHeight = this.getVerticalPaddings() + this.getContentsHeight() + hscroll;
+      if (this.style.isVerticallyStretchable() == StretchRule::On)
+        newHeight = this.style.getMinimalHeight();
+      if (newHeight != this.getHeight())
+        this.setSize(this.getWidth(), newHeight);
+    } // Resizes the height so that the content height is fully seen without needing to scroll.
+
+    /** Will resize both the width and height so that the content width and height
+     * is fully seen without needing to scroll. */
+    virtual void resizeToContents() override
+    {
+      // reset the scrollbars visibility before resizing to contents.
+      {
+        this.horizontalScrollBar.setValue(0);
+        this.horizontalScrollBar.setVisibleSilent(false);
+        this.verticalScrollBar.setValue(0);
+        this.verticalScrollBar.setVisibleSilent(false);
+      }
+
+      bool horizontallyExpand = this.getHScrollPolicy() == ScrollPolicy::Never || this.style.isHorizontallyStretchable() != StretchRule::On;
+      bool verticallyExpand = this.style.isVerticallyStretchable() != StretchRule::On;
+      i32 width = (horizontallyExpand && this.contentFlow.isVisible()) ? this.contentFlow.getWidth() : this.style.getMinimalWidth();
+      i32 height = (verticallyExpand && this.contentFlow.isVisible()) ? this.contentFlow.getHeight() : this.style.getMinimalHeight();
+      this.setContentSizeInternal(width, height);
+      this.checkScrollPolicy();
+      if (horizontallyExpand)
+        this.resizeWidthToContents();
+      if (verticallyExpand)
+        this.resizeHeightToContents();
+      this.adjustScrollBarRanges();
+      this.checkScrollPositions();
+    }
+
+    virtual TransparentValue isTransparent() const override { return TransparentValue::DependsOnChildren; }
+
+    virtual void clear() override
+    {
+      this.contentFlow.clear();
+      Widget::clear();
+    }
+
+    virtual void recursivePaintShadows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame, bool includeThis) override
+    {
+      (void)forceInFrame;
+      if (enabled)
+        enabled = this.isEnabled();
+
+      graphicsContext->setOffset(absolutePosition);
+      if (graphicsContext->pushClippingRect(&this, Rectangle(Point(0, 0), this.getSize()), this.isActivated()))
+      {
+        if (includeThis)
+          this.paintBackgroundShadow(PaintEvent(enabled, graphicsContext), absolutePosition);
+
+        const i32 leftPadding = this.getLeftPadding();
+        const i32 topPadding = this.getTopPadding();
+
+        for (Widget* widget : this.getPrivateChildren())
+          if (widget->isVisible() && widget->shouldRender())
+            widget->recursivePaintShadows(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), leftPadding, topPadding));
+
+        drawCulledChildren(this, graphicsContext, absolutePosition, leftPadding, topPadding, [&](Widget* widget) { widget->recursivePaintShadows(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), leftPadding, topPadding)); });
+      }
+      graphicsContext->popClippingRect();
+    }
+
+    virtual void recursivePaintGlows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame, bool includeThis) override
+    {
+      (void)forceInFrame;
+      if (enabled)
+        enabled = this.isEnabled();
+
+      graphicsContext->setOffset(absolutePosition);
+
+      const i32 leftPadding = this.getLeftPadding();
+      const i32 topPadding = this.getTopPadding();
+
+      if (graphicsContext->pushClippingRect(&this, Rectangle(Point(0, 0), this.getSize()), this.isActivated()))
+      {
+        if (includeThis)
+          this.paintBackgroundGlow(PaintEvent(enabled, graphicsContext), absolutePosition);
+        if (this.contentFlow.isVisible() && this.contentFlow.shouldRender())
+          this.contentFlow.recursivePaintGlows(enabled, graphicsContext, Point(absolutePosition, this.contentFlow.getLocation(), leftPadding, topPadding));
+
+        drawCulledChildren(this, graphicsContext, absolutePosition, leftPadding, topPadding, [&](Widget* widget) { widget->recursivePaintGlows(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), leftPadding, topPadding)); });
+      }
+      graphicsContext->popClippingRect();
+
+      // we draw the scroll bar glows without the limitation of clipping rect, so they are not cropped.
+      for (Widget* widget : this.getPrivateChildren())
+        if (widget != &this.contentFlow && widget->isVisible() && widget->shouldRender())
+          widget->recursivePaintGlows(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), leftPadding, topPadding));
+    }
+
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      if (this.style.getAlwaysDrawBorders() || this.isActivated())
+        this.style.getGraphicalSet()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.style.getBackgroundGraphcialSet()->base.draw(paintEvent, this.contentFlow.getRelativeRectangle(), absolutePosition);
+    }
+
+    Dimension getSizeForContent(bool includePaddings, bool includeReservedSpaceForScrollBars = true) const
+    {
+      i32 horizontalPaddings = includePaddings ? this.getHorizontalPaddings() : 0;
+      i32 verticalPaddings = includePaddings ? this.getVerticalPaddings() : 0;
+      bool includeVerticalScrollbar = this.verticalScrollBar.isVisible() && !this.style.getScrollbarsGoOutside() ||
+                                      (includeReservedSpaceForScrollBars && this.vScrollPolicy == ScrollPolicy::AutoAndReserveSpace);
+      bool includeHorizontalScrollbar = this.horizontalScrollBar.isVisible() ||
+                                        (includeReservedSpaceForScrollBars && this.hScrollPolicy == ScrollPolicy::AutoAndReserveSpace);
+      i32 verticalScrollbarWidth = includeVerticalScrollbar ? this.verticalScrollBar.getWidth() : 0;
+      i32 horizontalScrollbarHeight = includeHorizontalScrollbar ? this.horizontalScrollBar.getHeight() : 0;
+
+      return Dimension(this.getWidth() - verticalScrollbarWidth - horizontalPaddings,
+                       this.getHeight() - horizontalScrollbarHeight - verticalPaddings);
+    }
+
+    void center()
+    {
+      this.centerOrdered = true;
+      this.centerInternal();
+    }
+
+    bool isVerticalBarActivated() const
+    {
+      return this.verticalScrollBar.isVisible() || this.vScrollPolicy == ScrollPolicy::AutoAndReserveSpace;
+    }
+
+    bool isHorizontalBarActivated() const
+    {
+      return this.horizontalScrollBar.isVisible() ||  this.hScrollPolicy == ScrollPolicy::AutoAndReserveSpace;
+    }
+
+    bool isActivated() const
+    {
+      return this.isVerticalBarActivated() || this.isHorizontalBarActivated() || // border even when scrollbar not visible
+             this.style.getAlwaysDrawBorders();
+    }
+
+    virtual const ElementImageSet* getBorderImageSet() const override
+    {
+      if (this.isActivated())
+        return this.style.getGraphicalSet();
+      return nullptr;
+    }
+
+    virtual i32 getTopPadding() const override
+    {
+      return (this.isActivated() ? this.style.getExtraTopPaddingWhenActivated() : 0) +
+             this.style.getTopPadding() +
+             this.getTopBorder();
+    }
+
+    virtual i32 getBottomPadding() const override
+    {
+      return (this.isActivated() ? this.style.getExtraBottomPaddingWhenActivated() : 0) +
+             this.style.getBottomPadding() +
+             this.getBottomBorder();
+    }
+
+    virtual i32 getLeftPadding() const override
+    {
+      return (this.isActivated() ? this.style.getExtraLeftPaddingWhenActivated() : 0) +
+             this.style.getLeftPadding() +
+             this.getLeftBorder();
+    }
+
+    virtual i32 getRightPadding() const override
+    {
+      i32 result = this.style.getRightPadding() + this.getRightBorder();
+      if (this.isActivated())
+        result += this.style.getExtraRightPaddingWhenActivated();
+      return result;
+    }
+
+    virtual i32 getTopMargin() const override
+    {
+      return (this.isActivated() ? this.style.getExtraTopMarginWhenActivated() : 0) +
+             super::getTopMargin();
+    }
+
+    virtual i32 getBottomMargin() const override
+    {
+      return (this.isActivated() ? this.style.getExtraBottomMarginWhenActivated() : 0) +
+             super::getBottomMargin();
+    }
+
+    virtual i32 getLeftMargin() const override
+    {
+      return (this.isActivated() ? this.style.getExtraLeftMarginWhenActivated() : 0) +
+             super::getLeftMargin();
+    }
+
+    virtual i32 getRightMargin() const override
+    {
+      i32 result = super::getRightMargin();
+      if (this.isActivated())
+        result += this.style.getExtraRightMarginWhenActivated();
+      return result;
+    }
+
+    virtual void afterResizeIsSettledAction() override
+    {
+      if (this.scrollToWidgetOnNextResize)
+      {
+        this.scrollToMakeWidgetVisibleInternal(*this.scrollToWidgetOnNextResize, this.scrollModeOfScrollToOnNextResize);
+        this.scrollToWidgetOnNextResize.clear();
+      }
+      if (this.scrollToAreaOnNextResize)
+      {
+        this.scrollToMakePositionVisibleInternal(*this.scrollToAreaOnNextResize, this.scrollModeOfScrollToOnNextResize);
+        this.scrollToAreaOnNextResize = std::nullopt;
+      }
+    }
+
+  private:
+    void centerInternal()
+    {
+      if (this.horizontalScrollBar.isVisible())
+        this.horizontalScrollBar.scrollToCenter();
+      if (this.verticalScrollBar.isVisible())
+        this.verticalScrollBar.scrollToCenter();
+      this.updatecontentFlowPosition();
+      this.rememberedHorizontalPosition = 0;
+      this.rememberedVerticalPosition = 0;
+    }
+
+    void scrollToMakeWidgetVisibleInternal(Widget* widget, ScrollMode scrollMode)
+    {
+      agui::Rectangle absolutWidgetRectangle = widget->getAbsoluteRectangle();
+      this.scrollToMakePositionVisibleInternal(absolutWidgetRectangle, scrollMode);
+    }
+
+    void scrollToMakePositionVisibleInternal(Rectangle rectangle, ScrollMode scrollMode)
+    {
+      const agui::Point thisAbsolute = this.getAbsolutePosition();
+
+      i32 relativeYTop = rectangle.getTop() - thisAbsolute.y;
+      i32 relativeYBottom = rectangle.getBottom() - thisAbsolute.y;
+      i32 relativeXLeft = rectangle.getLeft() - thisAbsolute.x;
+      i32 relativeXRight = rectangle.getRight() - thisAbsolute.x;
+      if (scrollMode == ScrollMode::TopThird)
+      {
+        this.scrollTo(this.getCurrentScrollX() + relativeXLeft - this.getWidth() / 3,
+                      this.getCurrentScrollY() + relativeYTop - this.getHeight() / 3);
+        return;
+      }
+
+      // ScrollMode InView
+      i32 targetX = this.getCurrentScrollX();
+      i32 targetY = this.getCurrentScrollY();
+
+      if (relativeXLeft < 0)
+        targetX = this.getCurrentScrollX() + relativeXLeft;
+      else if (relativeXRight > this.getContentWidth())
+        targetX = this.getCurrentScrollX() + relativeXRight - this.getContentWidth();
+
+      if (relativeYTop < 0)
+        targetY = this.getCurrentScrollY() + relativeYTop;
+      else if (relativeYBottom > this.getContentHeight())
+        targetY = this.getCurrentScrollY() + relativeYBottom - this.getContentHeight();
+
+      if (targetX != this.getCurrentScrollX() || targetY != this.getCurrentScrollY())
+        this.scrollTo(targetX, targetY);
+    }
+
+  public:
+
+    static ScrollPaneStyle defaultStyle;
+    ScrollPaneStyle style;
+    VerticalFlow contentFlow;
+    GenericTargeter<Widget> scrollToWidgetOnNextResize;
+    std::Optional<Rectangle> scrollToAreaOnNextResize;
+    ScrollMode scrollModeOfScrollToOnNextResize = ScrollMode::InView;
+  private:
+    ScrollPolicy hScrollPolicy = ScrollPolicy::Auto;
+    ScrollPolicy vScrollPolicy = ScrollPolicy::Auto;
+
+    i32 hKeyScrollRate = 6;
+    i32 vKeyScrollRate = 6;
+  public:
+    HorizontalScrollBar horizontalScrollBar;
+    VerticalScrollBar verticalScrollBar;
+  private:
+    bool shouldReserveSpaceForVerticalScrollbar() const
+    {
+     if (this.style.getScrollbarsGoOutside())
+        return false;
+      if (this.verticalScrollBar.isVisible())
+        return true;
+      if (this.vScrollPolicy == ScrollPolicy::AutoAndReserveSpace)
+        return true;
+      return false;
+    }
+
+    bool shouldReserveSpaceForHorizontalScrollbar() const
+    {
+      return (this.horizontalScrollBar.isVisible() || this.hScrollPolicy == ScrollPolicy::AutoAndReserveSpace);
+    }
+
+    i32 rememberedVerticalPosition = 0;
+    i32 rememberedHorizontalPosition = 0;
+    bool centerOrdered = false;
+  };
+}
+
+namespace agui
+{
+  ScrollPaneStyle ScrollPane::defaultStyle;
+}

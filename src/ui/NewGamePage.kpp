@@ -1,0 +1,213 @@
+// The New game page: the board's size, the handicap, komi and the players.
+// It edits a GameSetup in place -- the settings keep it, so the next new
+// game starts from the last one -- and says when to start.
+
+  // namespace agui
+
+namespace ui {
+class NewGamePage : public agui::GenericTargetable {
+public:
+  NewGamePage(Theme& theme, GameSetup& setup, std::Function<void()> onStart, std::Function<void()> onBack)
+      : setup(setup)
+      , window(agui::GuiDirection::Vertical, "New game")
+  {
+    this.window.setDragTarget(&this.window);
+
+    agui::VerticalFlow& content = column();
+    content << agui::label("Board", &theme.headingLabel);
+
+    this.size = &make<agui::DropDown>();
+    for (i32 s : SIZES) this.size->addItem(std::toString(s) + " x " + std::toString(s));
+    this.size->addItem(std::String("Custom"));
+    this.size->onItemSelect(&this, [&this](i32 i) { this.applyPreset(i); });
+    content << namedRow("Size", *this.size);
+
+    this.width  = &NumberSlider(2, MAX_BOARD);
+    this.height = &NumberSlider(2, MAX_BOARD);
+    this.widthValue  = &ValueLabel();
+    this.heightValue = &ValueLabel();
+    this.width->onSliderMove(&this, [&this](f64) { this.applySliders(); });
+    this.height->onSliderMove(&this, [&this](f64) { this.applySliders(); });
+    content << (namedRow("Width", *this.width) << *this.widthValue);
+    content << (namedRow("Height", *this.height) << *this.heightValue);
+
+    content << agui::label("Game", &theme.headingLabel);
+
+    // A notch for each: none, 1 -- no stones, only komi -- and 2 to 9 stones.
+    this.handicap = &make<agui::Slider>(&theme.notchedSlider);
+    this.handicap->setMinMaxValues(0, 9);
+    this.handicap->setValueStep(1);
+    this.handicap->setDiscreteSlider();
+    this.handicap->style.setMinimalWidth(SLIDER_W);
+    this.handicapValue = &ValueLabel();
+    // As wide as the widest thing it can say, from the start, so the page
+    // keeps its size as the slider moves.
+    {
+      std::Vector<std::String> says = { "none", "1 (no stones)" };
+      for (i32 i = 2; i <= 9; ++i) {
+        says.push_back(std::toString(i));
+        says.push_back(std::toString(i) + " (by hand)");
+      }
+      const std::String* widest = &says.front();
+      for (const std::String& text : says) {
+        if (agui::Label::getWidthToFit(&this.handicapValue->style, text) >
+            agui::Label::getWidthToFit(&this.handicapValue->style, *widest)) {
+          widest = &text;
+        }
+      }
+      this.handicapValue->setSizeToFit(*widest);
+    }
+    this.handicap->onSliderMove(&this, [&this](f64) {
+      const i32 before     = this.setup.handicap;
+      this.setup.handicap = SliderValue(*this.handicap);
+      // Komi follows the handicap, unless it was set by hand to something else.
+      if (before < 1 && this.setup.handicap >= 1 && (this.setup.komi == "6.5" || this.setup.komi == "7.5")) this.setup.komi = "0.5";
+      if (before >= 1 && this.setup.handicap < 1 && this.setup.komi == "0.5") this.setup.komi = "6.5";
+      this.refresh();
+    });
+    // The tooltip on the caption, with Factorio's info mark after it.
+    const char* const handicapTip =
+        "Black's stones set out before the game starts. White then plays first.\n1 is no stones: Black plays first, "
+        "with komi only 0.5.\nBy hand: the board has no usual points for that many, so place the stones yourself.";
+    agui::Label&       caption     = agui::label("Handicap");
+    caption.setToolTip(handicapTip);
+    agui::ImageWidget& info = make<agui::ImageWidget>(theme.infoIcon());
+    info.style.setMinimalWidth(INFO_W);
+    info.style.setMaximalWidth(INFO_W);
+    info.style.setMinimalHeight(INFO_H);
+    info.style.setMaximalHeight(INFO_H);
+    info.setToolTip(handicapTip);
+    agui::HorizontalFlow& name = row(4);
+    name.style.setMinimalWidth(NAME_W);
+    name << caption << info;
+    content << (row() << name << *this.handicap << *this.handicapValue);
+
+    this.komi = &Field();
+    this.komi->onTextEdit(&this, [&this] { this.setup.komi = this.komi->getText(); });
+    content << namedRow("Komi", *this.komi);
+
+    this.black = &Field();
+    this.black->onTextEdit(&this, [&this] { this.setup.black = this.black->getText(); });
+    content << namedRow("Black", *this.black);
+
+    this.white = &Field();
+    this.white->onTextEdit(&this, [&this] { this.setup.white = this.white->getText(); });
+    content << namedRow("White", *this.white);
+
+    // Enter in a field is Start, as in any dialog.
+    for (agui::TextField* field : { this.komi, this.black, this.white }) field->onConfirm(&this, onStart);
+
+    agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.insideShallowFrameWithPadding);
+    panel << content;
+    this.window << panel;
+
+    // dialog_buttons_horizontal_flow
+    agui::HorizontalFlow& footer = row(8);
+    footer.style.setTopPadding(8);
+    footer.style.setHorizontallyStretchable(true);
+    footer << agui::button("Back", &this.window, std::move(onBack), &theme.backButton);
+    footer << dragHandle(&theme.draggableSpace, &this.window);
+    footer << footerButton("Start", &this.window, std::move(onStart), &theme.forwardButton, 160);
+    this.window << footer;
+
+    this.refresh();
+  }
+
+  agui::Window& root() { return this.window; }
+
+  // Pushes the setup out to the widgets, for when the page opens.
+  void refresh()
+  {
+    // Set without dispatching, so this doesn't come round again.
+    this.width->setValue(this.setup.width);
+    this.height->setValue(this.setup.height);
+    this.handicap->setValue(this.setup.handicap);
+    this.widthValue->setText(std::toString(this.setup.width));
+    this.heightValue->setText(std::toString(this.setup.height));
+
+    const bool placed = this.setup.handicap < 2 ||
+                        !HandicapPoints(this.setup.handicap, this.setup.width, this.setup.height).empty();
+    this.handicapValue->setText(this.setup.handicap == 0   ? std::String("none")
+                                : this.setup.handicap == 1 ? std::String("1 (no stones)")
+                                : placed                    ? std::toString(this.setup.handicap)
+                                                            : std::toString(this.setup.handicap) + " (by hand)");
+
+    i32 preset = CUSTOM;
+    for (i32 i = 0; i < CUSTOM; ++i) {
+      if (this.setup.width == SIZES[i] && this.setup.height == SIZES[i]) preset = i;
+    }
+    this.size->setSelectedIndex(preset);
+
+    if (this.komi->getText() != this.setup.komi) this.komi->setText(this.setup.komi);
+    if (this.black->getText() != this.setup.black) this.black->setText(this.setup.black);
+    if (this.white->getText() != this.setup.white) this.white->setText(this.setup.white);
+  }
+
+private:
+  void applyPreset(i32 index)
+  {
+    if (index >= 0 && index < CUSTOM) this.setup.width = this.setup.height = SIZES[index];
+    this.refresh();
+  }
+
+  void applySliders()
+  {
+    this.setup.width  = SliderValue(*this.width);
+    this.setup.height = SliderValue(*this.height);
+    this.refresh();
+  }
+
+  GameSetup&   setup;
+  agui::Window window;
+
+  agui::DropDown*  size        = nullptr;
+  agui::Slider*    width       = nullptr;
+  agui::Slider*    height      = nullptr;
+  agui::Slider*    handicap    = nullptr;
+  agui::Label*     widthValue  = nullptr;
+  agui::Label*     heightValue = nullptr;
+  agui::Label*     handicapValue = nullptr;
+  agui::TextField* komi        = nullptr;
+  agui::TextField* black       = nullptr;
+  agui::TextField* white       = nullptr;
+};
+}  // namespace ui
+
+private constexpr i32 SLIDER_W = 240;
+private constexpr i32 FIELD_W  = 240;
+private constexpr i32 VALUE_W  = 40;
+// As wide as namedRow() makes a name.
+private constexpr i32 NAME_W = 150;
+// The info mark after a caption with a tooltip: Factorio's size for it.
+private constexpr i32 INFO_W = 8;
+private constexpr i32 INFO_H = 20;
+
+// The sizes people play on; anything else is Custom, from the sliders.
+private constexpr i32 SIZES[] = { 9, 13, 19 };
+private constexpr i32 CUSTOM  = i32(std::size(SIZES));
+
+private agui::Slider& NumberSlider(i32 min, i32 max)
+{
+  agui::Slider& slider = ui::make<agui::Slider>();
+  slider.setMinMaxValues(min, max);
+  slider.setValueStep(1);
+  slider.style.setMinimalWidth(SLIDER_W);
+  return slider;
+}
+
+private agui::Label& ValueLabel()
+{
+  agui::Label& label = agui::label("");
+  label.style.setMinimalWidth(VALUE_W);
+  return label;
+}
+
+private agui::TextField& Field()
+{
+  agui::TextField& field = ui::make<agui::TextField>();
+  field.style.setMinimalWidth(FIELD_W);
+  field.style.setMaximalWidth(FIELD_W);
+  return field;
+}
+
+private i32 SliderValue(const agui::Slider& slider) { return i32(std::lround(slider.getValue())); }

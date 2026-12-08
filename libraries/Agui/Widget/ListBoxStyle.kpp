@@ -1,0 +1,35 @@
+namespace agui
+{
+  class ListBoxStyle : public Style
+  {
+  public:
+    ListBoxStyle(const ListBoxStyle* parent = nullptr)
+      : ListBoxStyle(nullptr, parent)
+    {}
+
+    ListBoxStyle(ListBox* relatedWidget, const ListBoxStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ListBoxStyle* getParent() const { return static_cast<const ListBoxStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.itemStyle.reset();
+      this.scrollPaneStyle.reset();
+    }
+
+    const ButtonStyle* getItemStyle() const { return this.getProperty(&ListBoxStyle::itemStyle); }
+    ButtonStyle* initItemStyle() { return this.initProperty(&ListBoxStyle::itemStyle); }
+    const ScrollPaneStyle* getScrollPaneStyle() const { return this.getProperty(&ListBoxStyle::scrollPaneStyle); }
+    ScrollPaneStyle* initScrollPaneStyle() { return this.initProperty(&ListBoxStyle::scrollPaneStyle); }
+
+  private:
+    std::UniquePtr<ButtonStyle> itemStyle;
+    std::UniquePtr<ScrollPaneStyle> scrollPaneStyle;
+  };
+}

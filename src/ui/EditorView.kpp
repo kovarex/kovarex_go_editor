@@ -1,0 +1,929 @@
+// The editor's screen: a bar of file buttons across the top, the board on the
+// left, and down the right a panel with the players, the tools, the buttons
+// for moving about the record, the comment, and the game tree.
+//
+// Every button here comes down to a Command (see Commands.hpp), the same as
+// the keyboard shortcuts, and they are handed to the App: whatever works on
+// the record the App gives back to run(); files and pages it deals with
+// itself.
+
+  // namespace agui
+
+namespace ui {
+class EditorView : public agui::GenericTargetable {
+public:
+  // Adds itself to `gui`. Do this before the pages, so they draw on top.
+  EditorView(agui::Gui& gui, Theme& theme, const GoSprites& sprites)
+      : gui(gui)
+      , theme(theme)
+      , sprites(sprites)
+      , board(theme, sprites)
+      , tree(theme, sprites)
+      , topBar(agui::GuiDirection::Horizontal)
+      , side(agui::GuiDirection::Vertical)
+  {
+    this.topBar << this.buildTopBar();
+
+    agui::VerticalFlow& upperFlow = column(8);
+    upperFlow << this.buildPlayers();
+    upperFlow << this.buildTools();
+    upperFlow << this.buildNavigation();
+    upperFlow << this.buildNode();
+    this.upper = &upperFlow;
+    this.side << upperFlow;
+
+    this.comment = &make<agui::TextBox>();
+    this.comment->setWordWrap(true);
+    this.comment->setHScrollPolicy(agui::ScrollPolicy::Never);
+    this.comment->setVScrollPolicy(agui::ScrollPolicy::Auto);
+    // Its tooltip names the key that lets go of it: see applyTips().
+    this.comment->onTextEdit(&this, [&this] {
+      if (this.game) this.game->setNodeText("C", this.comment->getText());
+    });
+    this.side << *this.comment;
+
+    this.side << this.tree.widget();
+    this.tree.onMoved([&this](const Outcome& outcome) { this.report(outcome); });
+
+    // Long enough to say why an edit was refused, so it wraps.
+    this.status = &agui::label("", &theme.dimLabel, agui::SingleLine::False);
+    this.side << *this.status;
+
+    this.board.onOutcome = [&this](const Outcome& outcome) { this.report(outcome); };
+    this.board.onWheel   = [&this](i32 steps) { this.pending.push_back(steps < 0 ? Command::Back : Command::Forward); };
+
+    gui.add(&this.board.widget());
+    gui.add(&this.topBar);
+    gui.add(&this.side);
+    this.setTool(Tool::Play);
+    this.applyTips();
+  }
+
+  ~EditorView()
+  {
+    this.gui.remove(&this.side);
+    this.gui.remove(&this.topBar);
+    this.gui.remove(&this.board.widget());
+  }
+
+  EditorView(const EditorView&) = delete;
+  EditorView& operator=(const EditorView&) = delete;
+
+  // The game to show and edit. Not owned; null for none.
+  void show(Game* newGame)
+  {
+    this.game          = newGame;
+    this.shownRevision = 0;
+    this.commentNode   = nullptr;
+    this.arrivedAt     = nullptr;
+    this.evaluatedGame = nullptr;  // looked through afresh
+    this.board.show(newGame);
+    this.tree.show(newGame);
+    this.refresh();
+    this.showEvaluation();
+  }
+
+  // What the top bar says the file is.
+  void setTitle(const std::String& text)
+  {
+    if (this.title->getText() != text) this.title->setText(text);
+  }
+
+  void setBoardOptions(const BoardView::Options& options) { this.board.setOptions(options); }
+
+  // The buttons' tooltips name the keys that do the same.
+  void setBindings(const Bindings& bindings)
+  {
+    if (bindings == this.tippedWith) return;
+    this.tippedWith = bindings;
+    this.applyTips();
+  }
+
+  // Move numbers on the game tree's stones.
+  void setTreeNumbers(bool on) { this.tree.setNumbers(on); }
+
+  // The Navigate, Moves and Variation groups, or not: their keys do the same.
+  void setNavigationButtons(bool shown)
+  {
+    if (shown == this.navigationShown) return;
+    this.navigationShown = shown;
+    this.navigation->setVisible(shown);
+  }
+
+  // The game tree, and the Variation group -- the selection's, while moves
+  // are selected in the tree.
+  TreeView&     gameTree() { return this.tree; }
+  agui::Widget& variationButtons() { return *this.variationGroup; }
+
+  // The row for a node's name and how good its position and move are: shown
+  // when `on`, and anyway for a game that has any of that.
+  void setEvaluation(bool on)
+  {
+    if (on == this.evaluationOn) return;
+    this.evaluationOn = on;
+    this.showEvaluation();
+  }
+
+  // Drawing on the board (see BoardView): what was drawn here, what others
+  // drew, and the colour lines drawn here come out in.
+  std::Vector<net::StrokePart> takeStrokes() { return this.board.takeStrokes(); }
+  void addStroke(u32 author, u8 colour, const net::StrokePart& part) { this.board.addStroke(author, colour, part); }
+  void setOwnColour(u8 colour) { this.board.setOwnColour(colour); }
+  void setShift(bool held) { this.board.setShift(held); }
+
+  // Whether this editor shares its game, as the panel's first box shows it:
+  // offline, connecting, hosting or joined, and who else is there.
+  struct Presence {
+    enum class Mode { Offline, Connecting, Hosting, Joined };
+    Mode                          mode = Mode::Offline;
+    std::Vector<net::Participant> people;
+    u32                      self = 0;
+    bool operator==(const Presence&) const = default;
+  };
+
+  void showPresence(const Presence& presence)
+  {
+    if (this.presenceShown && presence == this.shownPresence) return;
+    this.presenceShown = true;
+    this.shownPresence = presence;
+
+    using Mode = Presence::Mode;
+    const std::String others = " (" + toStringAsStd(presence.people.empty() ? 0 : presence.people.size() - 1) + " connected)";
+    switch (presence.mode) {
+    case Mode::Offline:    this.presenceLabel->setText(std::String("Offline"));
+    case Mode::Connecting: this.presenceLabel->setText(std::String("Connecting..."));
+    case Mode::Hosting:    this.presenceLabel->setText("Hosting" + others);
+    case Mode::Joined:     this.presenceLabel->setText("Joined" + others);
+    }
+    this.presenceLabel->style.setParent(presence.mode == Mode::Offline ? &this.theme.dimLabel : &agui::Label::defaultStyle);
+
+    // Who is there, each name in the colour they draw in.
+    std::String who;
+    for (const net::Participant& p : presence.people) {
+      const agui::Color c = ParticipantColour(p.colour);
+      if (!who.empty()) who << "\n";
+      who << "[color=" + std::toString(i32(c.getR() * 255)) + "," + std::toString(i32(c.getG() * 255)) + "," +
+             std::toString(i32(c.getB() * 255)) + "]" + p.name + "[/color]" + (p.id == presence.self ? " (you)" : "");
+    }
+    this.presenceInfo->setVisible(!who.empty());
+    this.presenceLabel->setToolTip(who);
+    this.presenceInfo->setToolTip(who);
+  }
+
+  // The interface scale, in percent, which the board lines its grid up with.
+  void setScale(i32 percent) { this.board.setScale(percent); }
+
+  // Does what `command` asks of the record: moving about it, changing it,
+  // or picking a tool. Commands about files and pages are the App's.
+  void run(Command command)
+  {
+    if (IsToolCommand(command)) {
+      this.setTool(CommandTool(command));
+      return;
+    }
+    if (command == Command::Cancel) {
+      // Esc lets go of a text box first, then of the moves selected in the
+      // game tree, then of a half-drawn arrow, then goes back to playing moves.
+      if (this.typing()) this.gui.clearFocus();
+      else if (this.game && !this.game->selection().empty()) this.game->clearSelection();
+      else {
+        this.board.cancel();
+        this.setTool(Tool::Play);
+      }
+      return;
+    }
+    if (!this.game) return;
+
+    switch (command) {
+    case Command::Back:              this.game->back();
+    case Command::Forward:           this.game->forward();
+    case Command::BackMany:          this.game->step(-10);
+    case Command::ForwardMany:       this.game->step(10);
+    case Command::Start:             this.game->toStart();
+    case Command::End:               this.game->toEnd();
+    case Command::PreviousVariation:
+      if (!this.game->previousVariation()) this.message("This is the first variation here.", false);
+    case Command::NextVariation:
+      if (!this.game->nextVariation()) this.message("This is the last variation here.", false);
+    case Command::Pass:            this.report(this.game->pass());
+    case Command::DeleteBranch:
+      this.report(this.game->selection().empty() ? this.game->deleteBranch() : this.game->deleteSelection());
+    case Command::PromoteMainLine: this.report(this.game->promoteToMainLine());
+    case Command::RotateLeft:      this.report(this.game->transform(BoardTransform::RotateLeft));
+    case Command::RotateRight:     this.report(this.game->transform(BoardTransform::RotateRight));
+    case Command::FlipHorizontal:  this.report(this.game->transform(BoardTransform::FlipHorizontal));
+    case Command::FlipVertical:    this.report(this.game->transform(BoardTransform::FlipVertical));
+    case Command::ClearSetup: {
+      const Position& position = this.game->position();
+      this.report(this.game->clearSetupStones(Point{ 0, 0 }, Point{ position.width() - 1, position.height() - 1 }));
+    }
+    case Command::Undo:
+      if (!this.game->undo()) this.message("Nothing to undo.", false);
+    case Command::Redo:
+      if (!this.game->redo()) this.message("Nothing to redo.", false);
+    case Command::Copy:
+      if (!this.game->selection().empty()) {
+        agui::SystemClipboard::copy(this.game->copySelection());
+        this.message("Copied the selected moves.");
+        break;
+      }
+      agui::SystemClipboard::copy(this.game->copyBranch());
+      this.message(this.game->current().parent() ? "Copied this move and everything after it." : "Copied the whole game.");
+    case Command::Cut:
+      if (!this.game->selection().empty()) {
+        // Nothing is cut that can't be deleted.
+        const std::String copied = this.game->copySelection();
+        const Outcome     outcome = this.game->deleteSelection();
+        if (!outcome.ok) {
+          this.report(outcome);
+          break;
+        }
+        agui::SystemClipboard::copy(copied);
+        this.message("Cut the selected moves.");
+        break;
+      }
+      // Nothing is cut that can't be deleted: the start of the game can't.
+      if (!this.game->current().parent()) {
+        this.message("The start of the game can't be cut, only copied: that copies the whole game.", false);
+        break;
+      }
+      agui::SystemClipboard::copy(this.game->copyBranch());
+      this.report(this.game->deleteBranch());
+      this.message("Cut this move and everything after it.");
+    case Command::Paste: {
+      const Outcome outcome = this.game->pasteBranch(agui::SystemClipboard::paste(false));
+      if (outcome.ok && outcome.message.empty()) this.message("Pasted as a new variation.");
+      else                                       this.report(outcome);
+    }
+    default:
+    }
+  }
+
+  // What the buttons asked for since the last call, in order.
+  std::Vector<Command> takeCommands()
+  {
+    std::Vector<Command> commands;
+    commands.swap(this.pending);
+    return commands;
+  }
+
+  // A line along the bottom of the side panel, for a few seconds.
+  void report(const Outcome& outcome)
+  {
+    if (!outcome.ok) this.message(outcome.message, false);
+    else if (!outcome.message.empty()) this.message(outcome.message, true);
+  }
+
+  void message(const std::String& text, bool good = true)
+  {
+    this.status->style.setParent(good ? &this.theme.goodLabel : &this.theme.badLabel);
+    this.status->setText(text);
+    this.statusTime    = STATUS_SECONDS;
+    this.showingReason = false;
+  }
+
+  // Once a frame, after Gui::logic(): brings everything in line with the
+  // record, lays the screen out for its size, and runs the status line's
+  // clock.
+  void update(f32 dt, i32 screenWidth, i32 screenHeight)
+  {
+    if (this.statusTime > 0.0f) {
+      this.statusTime -= dt;
+      if (this.statusTime <= 0.0f) {
+        this.status->setText(std::String());
+        this.explainCurrent();  // back to why the current move lands on a stone, if it does
+      }
+    }
+
+    // The Text tool writes whatever the box says now.
+    if (this.tool == Tool::Text) this.board.setTool(Tool::Text, this.labelText->getText());
+
+    this.refresh();
+    this.placeIcons();
+    this.board.refresh();
+    this.tree.refresh();
+    this.layout(screenWidth, screenHeight);
+  }
+
+  // While a page is up the editor still shows, but takes no clicks.
+  void setInteractive(bool value)
+  {
+    this.board.setInteractive(value);
+    this.topBar.setIgnoredByInteraction(!value);
+    this.side.setIgnoredByInteraction(!value);
+  }
+
+  // Whether a text box of the editor's has the caret.
+  bool typing() const
+  {
+    const agui::Widget* focused = this.gui.getFocusedWidget();
+    return focused && focused->isTextBox();
+  }
+
+private:
+  agui::Widget& buildTopBar()
+  {
+    agui::HorizontalFlow& bar = row(4);
+    bar.style.setHorizontallyStretchable(true);
+    bar << this.commandButton("New", Command::NewGame, "A new game", 60);
+    bar << this.commandButton("Open", Command::Open, "Open a file", 60);
+    bar << this.commandButton("Save", Command::Save, "Save", 60);
+    bar << this.commandButton("Save as", Command::SaveAs, "Save under another name", 80);
+    bar << this.commandButton("Game info", Command::GameInfo, "Players, result, date and the rest", 100);
+    bar << this.commandButton("AI Sensei", Command::AiSensei,
+                              "Have AI Sensei review this game: its upload page opens in the browser with the game on it", 100);
+
+    this.title = &agui::label("", &this.theme.headingLabel);
+    this.title->style.setLeftPadding(16);
+    bar << *this.title;
+    bar << agui::pusher;
+    bar << this.commandButton("Host", Command::Host, "Share this game with other editors: all of you edit it, and see the same position", 70);
+    bar << this.commandButton("Join", Command::Join, "Join another editor's game: all of you edit it, and see the same position", 70);
+    bar << this.commandButton("Controls", Command::Controls, nullptr, 90);
+    bar << this.commandButton("Settings", Command::Settings, nullptr, 90);
+    bar << this.commandButton("About", Command::About, nullptr, 70);
+    return bar;
+  }
+
+  agui::Widget& buildPlayers()
+  {
+    agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &this.theme.insideShallowFrameWithPadding);
+    agui::VerticalFlow& rows = column(4);
+
+    const auto playerRow = [&this](Sprite stone, agui::Label*& name, agui::Label*& captures) {
+      agui::HorizontalFlow& r = row(8);
+      r.style.setHorizontallyStretchable(true);
+      name     = &agui::label("", &this.theme.headingLabel);
+      captures = &agui::label("", &this.theme.dimLabel);
+      captures->setToolTip("Stones this player has captured");
+      r << Icon(this.sprites, stone, 20) << *name << agui::pusher << *captures;
+      return &r;
+    };
+    rows << *playerRow(Sprite::BlackStone, this.blackName, this.blackCaptures);
+    rows << *playerRow(Sprite::WhiteStone, this.whiteName, this.whiteCaptures);
+
+    // Whether the game is shared, and with how many; the (i) after it tells
+    // who, in their colours.
+    agui::HorizontalFlow& presence = row(4);
+    this.presenceLabel = &agui::label("Offline", &this.theme.dimLabel);
+    agui::ImageWidget& info = make<agui::ImageWidget>(this.theme.infoIcon());
+    info.style.setMinimalWidth(INFO_W);
+    info.style.setMaximalWidth(INFO_W);
+    info.style.setMinimalHeight(INFO_H);
+    info.style.setMaximalHeight(INFO_H);
+    info.setVisible(false);
+    this.presenceInfo = &info;
+    presence << *this.presenceLabel << info;
+    rows << presence;
+
+    panel << rows;
+    return panel;
+  }
+
+  // The tools, in groups: stones, territory, and the marks and labels.
+  agui::Widget& buildTools()
+  {
+    agui::VerticalFlow& rows = column(4);
+
+    agui::HorizontalFlow& stones = row(4);
+    for (Tool t : { Tool::Play, Tool::SetupBlack, Tool::SetupWhite, Tool::Erase }) stones << this.toolButton(t);
+    stones << this.clearAllButton();
+    agui::HorizontalFlow& territory = row(4);
+    for (Tool t : { Tool::TerritoryBlack, Tool::TerritoryWhite }) territory << this.toolButton(t);
+    agui::HorizontalFlow& top = row(4);
+    top.style.setHorizontallyStretchable(true);
+    top << (this.group("Stones") << stones) << (this.group("Territory") << territory);
+    rows << top;
+
+    agui::HorizontalFlow& shapes = row(4);
+    for (Tool t : { Tool::Triangle, Tool::Square, Tool::Circle, Tool::Cross, Tool::Selected }) {
+      shapes << this.toolButton(t);
+    }
+    agui::HorizontalFlow& labels = row(4);
+    for (Tool t : { Tool::Letter, Tool::Number, Tool::Text }) labels << this.toolButton(t);
+    // The Text tool's text, right after its button.
+    this.labelText = &make<agui::TextField>();
+    this.labelText->style.setMinimalWidth(60);
+    this.labelText->style.setMaximalWidth(60);
+    this.labelText->setToolTip("What the Text tool writes on the board");
+    this.labelText->onTextEdit(&this, [&this] { this.setTool(Tool::Text); });
+    labels << *this.labelText;
+    for (Tool t : { Tool::Arrow, Tool::Line, Tool::Pen }) labels << this.toolButton(t);
+    // Turning and mirroring the board, beside the marks: two rows of two, so
+    // the panel grows no taller for them.
+    agui::HorizontalFlow& turns = row(4);
+    turns << this.iconButton(Sprite::RotateLeft, Command::RotateLeft, "Rotate the board 90 degrees left")
+          << this.iconButton(Sprite::RotateRight, Command::RotateRight, "Rotate the board 90 degrees right");
+    agui::HorizontalFlow& flips = row(4);
+    flips << this.iconButton(Sprite::FlipHorizontal, Command::FlipHorizontal, "Flip horizontally")
+          << this.iconButton(Sprite::FlipVertical, Command::FlipVertical, "Flip vertically");
+    agui::HorizontalFlow& marksAndBoard = row(4);
+    marksAndBoard.style.setHorizontallyStretchable(true);
+    marksAndBoard << (this.group("Marks") << shapes << labels) << (this.group("Board") << turns << flips);
+    rows << marksAndBoard;
+    return rows;
+  }
+
+  // Going through the record, and changing it.
+  agui::Widget& buildNavigation()
+  {
+    agui::VerticalFlow& rows = column(4);
+
+    agui::HorizontalFlow& moves = row(4);
+    // Ten moves at a time and the variations are keys only (see Controls).
+    moves << this.commandButton("|<", Command::Start, "To the start");
+    moves << this.commandButton("<", Command::Back, "Back one move\nThe mouse wheel does it too.", 44);
+    moves << this.commandButton(">", Command::Forward, "Forward one move\nThe mouse wheel does it too.", 44);
+    moves << this.commandButton(">|", Command::End, "To the end of this line");
+    agui::HorizontalFlow& edits = row(4);
+    edits << this.commandButton("Pass", Command::Pass, "Pass");
+    edits << this.commandButton("Undo", Command::Undo, "Undo");
+    edits << this.commandButton("Redo", Command::Redo, "Redo");
+    agui::HorizontalFlow& top = row(4);
+    top.style.setHorizontallyStretchable(true);
+    top << (this.group("Navigate") << moves) << (this.group("Moves") << edits);
+    rows << top;
+
+    agui::HorizontalFlow& variation = row(4);
+    variation << this.commandButton("Delete", Command::DeleteBranch, "Delete this move and everything after it");
+    variation << this.commandButton("Cut", Command::Cut, "Cut this move and everything after it");
+    variation << this.commandButton("Copy", Command::Copy, "Copy this move and everything after it");
+    variation << this.commandButton("Paste", Command::Paste, "Paste what was cut or copied as a new variation here");
+    // Last, as one of the two is shown at a time.
+    this.mainLineButton = &this.commandButton("Main line", Command::PromoteMainLine, "Make this line the main line");
+    this.cancelSelectionButton = &this.commandButton("Cancel", Command::Cancel, "Let go of the selected moves");
+    this.cancelSelectionButton->setVisible(false);
+    variation << *this.mainLineButton << *this.cancelSelectionButton;
+    // Its edits are the selection's while moves are selected in the game tree:
+    // it says so, and has Cancel for Main line then (refresh).
+    this.variationCaption = &agui::label("Variation", &this.theme.captionLabel);
+    this.variationGroup   = &(make<agui::Frame>(agui::GuiDirection::Vertical, &this.theme.borderedFrame)
+                            << *this.variationCaption << variation);
+    rows << *this.variationGroup;
+
+    // All of it goes without the navigation buttons (setNavigationButtons).
+    this.navigation = &rows;
+    return rows;
+  }
+
+  agui::Widget& buildNode()
+  {
+    agui::HorizontalFlow& r = row(4);
+
+    this.nodeName = &make<agui::TextField>();
+    PinWidth(this.nodeName->style, 104);
+    this.nodeName->setToolTip("A name for this move or position (N)");
+    this.nodeName->onTextEdit(&this, [&this] {
+      if (this.game) this.game->setNodeText("N", this.nodeName->getText());
+    });
+
+    this.positionNote = &make<agui::DropDown>();
+    for (const auto& note : POSITION_NOTES) this.positionNote->addItem(std::String(note[0]));
+    PinWidth(this.positionNote->style, 160);
+    this.positionNote->onItemSelect(&this, [&this](i32 i) {
+      if (this.game && i >= 0) this.game->setPositionAnnotation(POSITION_NOTES[i][1]);
+    });
+
+    this.moveNote = &make<agui::DropDown>();
+    for (const auto& note : MOVE_NOTES) this.moveNote->addItem(std::String(note[0]));
+    PinWidth(this.moveNote->style, 140);
+    this.moveNote->onItemSelect(&this, [&this](i32 i) {
+      if (this.game && i >= 0) this.game->setMoveAnnotation(MOVE_NOTES[i][1]);
+    });
+
+    r << *this.nodeName << *this.positionNote << *this.moveNote;
+    this.evaluationRow = &r;
+    r.setVisible(false);
+    return r;
+  }
+
+  agui::Button& commandButton(const char* text, Command command, const char* tip, i32 width = 0)
+  {
+    agui::Button& button = agui::button(std::String(text), &this.side, [&this, command] { this.pending.push_back(command); },
+                                        &this.theme.smallButton);
+    button.setFocusable(false);
+    if (tip) this.tipped.push_back(ui::EditorView::Tipped{ &button, command, tip });
+    if (width > 0) button.style.setMinimalWidth(width);
+    return button;
+  }
+
+  // A tool-bar button with a picture on it that gives `command`.
+  agui::Button& iconButton(Sprite sprite, Command command, const char* tip)
+  {
+    agui::Button& button = make<agui::Button>(&this.theme.toolButton);
+    button.setFocusable(false);
+    button.onClick(&this, [&this, command] { this.pending.push_back(command); });
+    this.tipped.push_back(ui::EditorView::Tipped{ &button, command, tip });
+    // In the middle of the button, placed by placeIcons().
+    constexpr i32 ICON = 24;
+    const i32     at   = (TOOL_PX - ICON) / 2;
+    agui::ImageWidget& icon = Icon(this.sprites, sprite, ICON);
+    button << icon;
+    this.icons.push_back(ui::EditorView::IconSpot{ &button, &icon, at, at });
+    return button;
+  }
+
+  // The button that picks `which` tool, as TOOLS describes it.
+  agui::Button& toolButton(Tool which)
+  {
+    const ToolLook& look = *std::findIf(std::begin(TOOLS), std::end(TOOLS), [which](const ToolLook& t) { return t.tool == which; });
+    agui::Button& button = look.text[0] ? agui::button(std::String(look.text), &this.side, nullptr, &this.theme.toolButton)
+                                        : make<agui::Button>(&this.theme.toolButton);
+    button.setFocusable(false);
+    button.setToggleButton(true);
+    this.tipped.push_back(ui::EditorView::Tipped{ &button, ToolCommand(which), look.tip });
+    button.onClick(&this, [&this, which] { this.pending.push_back(ToolCommand(which)); });
+
+    // Pictures sit in the middle of the button. A button does not lay out
+    // its children, so they are placed by hand -- see placeIcons().
+    constexpr i32 ICON = 24;
+    const i32     at   = (TOOL_PX - ICON) / 2;
+    if (look.icon) {
+      agui::ImageWidget& icon = Icon(this.sprites, *look.icon, ICON);
+      button << icon;
+      this.icons.push_back(ui::EditorView::IconSpot{ &button, &icon, at, at });
+    } else if (which == Tool::Play) {
+      // Both colours, one after the other, the pair centred together.
+      constexpr i32 STONE = 16, STEP = 8;
+      const i32     from  = (TOOL_PX - STONE - STEP) / 2;
+      agui::ImageWidget& black = Icon(this.sprites, Sprite::BlackStone, STONE);
+      agui::ImageWidget& white = Icon(this.sprites, Sprite::WhiteStone, STONE);
+      button << black << white;
+      this.icons.push_back(ui::EditorView::IconSpot{ &button, &black, from, from });
+      this.icons.push_back(ui::EditorView::IconSpot{ &button, &white, from + STEP, from + STEP });
+    }
+    // A word is wider than a picture.
+    if (look.text[0] && look.text[1] && look.text[2]) Pin(button, button.style, CLEAR_W, TOOL_PX);
+    this.toolButtons[usize(which)] = &button;
+    return button;
+  }
+
+  // The Stones group's Clear all, which is no tool.
+  agui::Button& clearAllButton()
+  {
+    // A command, but as tall as the tools beside it.
+    agui::Button& button = agui::button(std::String("Clear all"), &this.side, [&this] { this.pending.push_back(Command::ClearSetup); },
+                                        &this.theme.toolButton);
+    button.setFocusable(false);
+    this.tipped.push_back(ui::EditorView::Tipped{ &button, Command::ClearSetup, "Clear all set-up stones in this position." });
+    Pin(button, button.style, CLEAR_ALL_W, TOOL_PX);
+    return button;
+  }
+
+  // A bordered frame round a group of buttons, as the settings page has, with
+  // the group's name at its top.
+  agui::Frame& group(const char* caption)
+  {
+    agui::Frame& frame = make<agui::Frame>(agui::GuiDirection::Vertical, &this.theme.borderedFrame);
+    frame << agui::label(caption, &this.theme.captionLabel);
+    return frame;
+  }
+
+  void setTool(Tool newTool)
+  {
+    this.tool = newTool;
+    for (usize i = 0; i < this.toolButtons.size(); ++i) {
+      agui::Button* button = this.toolButtons[i];
+      if (button && button->isToggledInternal() != (Tool(i) == newTool)) button->setToggleState(Tool(i) == newTool);
+    }
+    this.board.setTool(newTool, this.labelText ? this.labelText->getText() : std::String());
+  }
+
+  // The tooltips of `tipped`, with the keys tippedWith has for them.
+  void applyTips()
+  {
+    for (const Tipped& t : this.tipped) {
+      const std::String keys = this.tippedWith.keysFor(t.command);
+      if (keys.empty()) {
+        t.button->setToolTip(t.tip);
+        continue;
+      }
+      const usize end = std::min(t.tip.find('\n'), t.tip.size());
+      t.button->setToolTip(t.tip.substr(0, end) + " (" + ShortcutText(keys) + ")" + t.tip.substr(end));
+    }
+    // The comment box: what lets go of it, so the keys are shortcuts again.
+    const std::String cancel = this.tippedWith.keysFor(Command::Cancel);
+    this.comment->setToolTip("The comment on this move. " +
+                             (cancel.empty() ? std::String("A click on the board") : ShortcutText(cancel) + ", or a click on the board,") +
+                             " and the keys are shortcuts again.");
+  }
+
+  void refresh()
+  {
+    if (this.game) {
+      const std::String caption = this.game->selection().empty() ? "Variation" : "Selection";
+      if (this.variationCaption->getText() != caption) {
+        this.variationCaption->setText(caption);
+        this.mainLineButton->setVisible(caption == "Variation");
+        this.cancelSelectionButton->setVisible(caption == "Selection");
+      }
+    }
+    if (!this.game || this.shownRevision == this.game->revision()) return;
+    this.shownRevision = this.game->revision();
+    this.showEvaluation();
+
+    const sgf::Node& root     = this.game->root();
+    const sgf::Node& node     = this.game->current();
+    const Position&  position = this.game->position();
+
+    // A move played on a stone already there: what it landed on, and how to
+    // put it right. The tree has it in red.
+    if (this.arrivedAt != &node) {
+      this.arrivedAt = &node;
+      if (this.game->isStoneOnStone(node)) this.statusTime = 0.0f;
+    }
+    this.explainCurrent();
+
+    this.blackName->setText(Player(root, "PB", "BR", "Black"));
+    this.whiteName->setText(Player(root, "PW", "WR", "White"));
+    this.blackCaptures->setText("captures " + std::toString(position.captures(Stone::Black)));
+    this.whiteCaptures->setText("captures " + std::toString(position.captures(Stone::White)));
+
+    // The comment: only when another node's comes up, or it changed some
+    // other way -- an undo -- while the box wasn't being typed in, or the
+    // caret would jump about under the typing.
+    const std::String& text = node.get("C");
+    if (this.commentNode != &node || (!this.comment->isFocused() && this.comment->getText() != text)) {
+      this.comment->setText(text);
+      this.commentNode = &node;
+    }
+    if (!this.nodeName->isFocused() && this.nodeName->getText() != node.get("N")) this.nodeName->setText(node.get("N"));
+
+    const std::String positionId = this.game->positionAnnotation();
+    const std::String moveId     = this.game->moveAnnotation();
+    for (i32 i = 0; i < i32(std::size(POSITION_NOTES)); ++i) {
+      if (positionId == POSITION_NOTES[i][1] && this.positionNote->getSelectedIndex() != i) this.positionNote->setSelectedIndex(i);
+    }
+    for (i32 i = 0; i < i32(std::size(MOVE_NOTES)); ++i) {
+      if (moveId == MOVE_NOTES[i][1] && this.moveNote->getSelectedIndex() != i) this.moveNote->setSelectedIndex(i);
+    }
+  }
+
+  void placeIcons()
+  {
+    // Children sit inside the button's padding, and that includes the border
+    // of whatever it is drawn with at the moment -- which a toggled button
+    // draws differently. So the offset from the button's edge is kept, and the
+    // padding taken off whatever it is now.
+    for (const IconSpot& spot : this.icons) {
+      const i32 x = spot.x - spot.button->getLeftPadding();
+      const i32 y = spot.y - spot.button->getTopPadding();
+      if (spot.icon->getLocation().x != x || spot.icon->getLocation().y != y) spot.icon->setLocation(x, y);
+    }
+  }
+
+  void layout(i32 screenWidth, i32 screenHeight)
+  {
+    // The bar across the top; under it the board, as tall as the window
+    // leaves, and the panel down the right in whatever width is left -- at
+    // least SIDE_W, which the board gives way to in a narrow window.
+    this.topBar.setLocation(0, 0);
+    if (this.topBar.style.getMinimalWidth() != screenWidth) {
+      this.topBar.style.setMinimalWidth(screenWidth);
+      this.topBar.style.setMaximalWidth(screenWidth);
+    }
+    const i32 top    = this.topBar.getHeight();
+    const i32 sideH  = std::max(0, screenHeight - top);
+    const i32 boardW = this.board.layout(0, top, screenWidth - std::min(SIDE_W, screenWidth / 2), sideH);
+    const i32 sideW  = std::max(0, screenWidth - boardW);
+    this.side.setLocation(screenWidth - sideW, top);
+    if (this.side.style.getMinimalWidth() != sideW || this.side.style.getMinimalHeight() != sideH) {
+      Pin(this.side, this.side.style, sideW, sideH);
+    }
+
+    // The comment and the tree share what the rest of the panel leaves,
+    // measured off the last layout rather than guessed at. The status line
+    // has room for two lines kept for it, said or not, so a message coming and
+    // going doesn't move the comment or the tree; a longer one takes what it
+    // needs more off the tree's bottom only.
+    const agui::Font* statusFont = this.status->style.getFont();
+    const i32 statusH = 2 * (statusFont ? statusFont->getLineHeight() : 0) + this.status->getVerticalPaddings();
+    const i32 statusOver = std::max(0, this.status->getHeight() - statusH);
+    const i32 inner  = sideW - this.side.getHorizontalPaddings();
+    const i32 chrome = this.side.getVerticalPaddings() + this.upper->getHeight() + statusH + 3 * 4 + 8;
+    const i32 room   = std::max(MIN_COMMENT_H + MIN_TREE_H, sideH - chrome);
+    const i32 commentH = std::clamp(room / 4, MIN_COMMENT_H, MAX_COMMENT_H);
+    const i32 treeH    = std::max(MIN_TREE_H, room - commentH - statusOver);
+    if (this.comment->getWidth() != inner || this.comment->getHeight() != commentH) {
+      Pin(*this.comment, this.comment->style, inner, commentH);
+    }
+    this.tree.setSize(inner, treeH);
+    PinWidth(this.status->style, inner);
+  }
+
+  agui::Gui&       gui;
+  Theme&           theme;
+  const GoSprites& sprites;
+
+  BoardView board;
+  TreeView  tree;
+
+  // The only widgets the view owns outright; everything under them is held
+  // by the tree and goes with it.
+  agui::Frame topBar;
+  agui::Frame side;
+
+  agui::Label*     title = nullptr;
+  agui::Label*     blackName = nullptr;
+  agui::Label*     whiteName = nullptr;
+  agui::Label*     blackCaptures = nullptr;
+  agui::Label*     whiteCaptures = nullptr;
+  agui::Label*     presenceLabel = nullptr;
+  agui::Widget*    presenceInfo = nullptr;  // the (i) with who is there, when not offline
+  Presence         shownPresence;
+  bool             presenceShown = false;
+  agui::Label*     status = nullptr;
+  agui::TextField* labelText = nullptr;
+  agui::TextField* nodeName = nullptr;
+  agui::DropDown*  positionNote = nullptr;
+  agui::DropDown*  moveNote = nullptr;
+  agui::TextBox*   comment = nullptr;
+  agui::Widget*    upper = nullptr;  // everything in the side panel above the comment
+  agui::Widget*    navigation = nullptr;  // the Navigate, Moves and Variation groups
+  agui::Widget*    variationGroup = nullptr;
+  agui::Label*     variationCaption = nullptr;  // "Selection" while moves are selected
+  agui::Button*    mainLineButton = nullptr;
+  agui::Button*    cancelSelectionButton = nullptr;  // in Main line's place while moves are selected
+  bool             navigationShown = true;
+  agui::Widget*    evaluationRow = nullptr;  // the node's name, and the position's and move's notes
+  bool             evaluationOn  = false;
+  const Game*      evaluatedGame = nullptr;  // the game last looked through for them,
+  bool             gameEvaluated = false;    // and whether it has any
+
+  void             showEvaluation()
+  {
+    // Looked for once a game, and after it changes until found: once there,
+    // the row stays for that game, not to come and go as it is edited.
+    if (this.game && (this.game != this.evaluatedGame || !this.gameEvaluated)) {
+      this.evaluatedGame = this.game;
+      this.gameEvaluated = Evaluated(this.game->root());
+    }
+    this.evaluationRow->setVisible(this.evaluationOn || this.gameEvaluated);
+  }
+
+  std::Array<agui::Button*, usize(Tool::Count)> toolButtons{};
+
+  // Every button that does what a control does, with its tooltip before
+  // the keys are added to it: they go on the end of its first line.
+  struct Tipped {
+    agui::Button* button;
+    Command       command;
+    std::String   tip;
+  };
+
+  std::Vector<Tipped> tipped;
+  Bindings            tippedWith;
+
+  // A picture on a tool button, and where it goes, from the button's outer
+  // top-left corner.
+  struct IconSpot {
+    agui::Button* button;
+    agui::Widget* icon;
+    i32           x, y;
+  };
+
+  std::Vector<IconSpot> icons;
+
+  Game* game = nullptr;
+  Tool  tool = Tool::Play;
+
+  std::Vector<Command> pending;
+
+  // What the panel last showed, so it only changes what has changed.
+  u64         shownRevision = 0;
+  const sgf::Node* commentNode   = nullptr;
+  // The node last arrived at: arriving on a move played on a stone puts its
+  // reason up at once, over whatever the status line had.
+  const sgf::Node* arrivedAt     = nullptr;
+
+  // The status line says why the current move lands on a stone, for as long
+  // as it is the current move: no time runs out on that.
+  void explainCurrent()
+  {
+    if (this.statusTime > 0.0f) return;  // another message is up: the reason waits for it to go
+    const std::String reason = this.game ? this.game->stoneOnStoneReason(this.game->current()) : std::String();
+    if (!reason.empty()) {
+      this.status->style.setParent(&this.theme.badLabel);
+      if (this.status->getText() != reason) this.status->setText(reason);
+      this.showingReason = true;
+    } else if (this.showingReason) {
+      this.status->setText(std::String());
+      this.showingReason = false;
+    }
+  }
+
+  f32 statusTime    = 0.0f;   // seconds the status line has left
+  bool  showingReason = false;  // it is explainCurrent()'s
+};
+}  // namespace ui
+
+// The tool buttons' size: Theme::toolButton's.
+private constexpr i32 TOOL_PX = ui::Theme::TOOL_PX;
+// The side panel's least width: nine tool buttons across, and the players' names.
+// It gets whatever the board leaves, which is usually more.
+private constexpr i32 SIDE_W = 432;
+// How long a message stays on the status line.
+private constexpr f32 STATUS_SECONDS = 6.0f;
+// Below this, the comment and the tree stop shrinking and the panel runs off
+// the bottom of the window instead.
+private constexpr i32 MIN_COMMENT_H = 60;
+private constexpr i32 MIN_TREE_H    = 60;
+// Comments are seldom long: more than this goes to the tree.
+private constexpr i32 MAX_COMMENT_H = 120;
+// The info mark after a name with a tooltip: Factorio's size for it.
+private constexpr i32 INFO_W = 8;
+private constexpr i32 INFO_H = 20;
+// The Stones group's buttons with words on them.
+private constexpr i32 CLEAR_W     = 48;
+private constexpr i32 CLEAR_ALL_W = 68;
+
+private struct ToolLook {
+  Tool                  tool;
+  std::Optional<ui::Sprite> icon;
+  const char*           text;
+  const char*           tip;
+};
+
+// The tools, and how their buttons look.
+private constexpr ToolLook TOOLS[] = {
+  { Tool::Play,           std::nullopt,           "",    "Play moves\nCtrl+click inserts a move after this one; drag a stone to move it, however long ago it was played." },
+  { Tool::SetupBlack,     ui::Sprite::BlackStone,     "",    "Set up black stones\nShift+click sets up a white one. A click on a stone of that colour takes it off. Ctrl+Shift+drag clears the set-up stones in a box." },
+  { Tool::SetupWhite,     ui::Sprite::WhiteStone,     "",    "Set up white stones\nShift+click sets up a black one. A click on a stone of that colour takes it off. Ctrl+Shift+drag clears the set-up stones in a box." },
+  { Tool::Erase,          std::nullopt,           "Clear", "Clear set-up stones" },
+  { Tool::Triangle,       ui::Sprite::TriangleDark,   "",    "Triangle\nShift+drag marks every stone in a box; with Ctrl, drags take marks off." },
+  { Tool::Square,         ui::Sprite::SquareDark,     "",    "Square\nShift+drag marks every stone in a box; with Ctrl, drags take marks off." },
+  { Tool::Circle,         ui::Sprite::CircleDark,     "",    "Circle\nShift+drag marks every stone in a box; with Ctrl, drags take marks off." },
+  { Tool::Cross,          ui::Sprite::CrossDark,      "",    "Cross\nShift+drag marks every stone in a box; with Ctrl, drags take marks off." },
+  { Tool::Selected,       ui::Sprite::Selected,       "",    "Selected points\nShift+drag marks every stone in a box; with Ctrl, drags take marks off." },
+  { Tool::Letter,         std::nullopt,           "A",   "Letters, A, B, C...\nCtrl+Shift+drag clears the labels in a box." },
+  { Tool::Number,         std::nullopt,           "1",   "Numbers, 1, 2, 3...\nCtrl+Shift+drag clears the labels in a box." },
+  { Tool::Text,           std::nullopt,           "Ab",  "A label of your own: type it in the box on the right\nCtrl+Shift+drag clears the labels in a box." },
+  { Tool::Arrow,          std::nullopt,           "->",  "Arrow: click where it starts, then where it points" },
+  { Tool::Line,           std::nullopt,           "--",  "Line: click one end, then the other" },
+  { Tool::TerritoryBlack, ui::Sprite::TerritoryBlack, "",    "Black's territory\nShift+drag marks every empty point in a box; with Ctrl, drags take marks off." },
+  { Tool::TerritoryWhite, ui::Sprite::TerritoryWhite, "",    "White's territory\nShift+drag marks every empty point in a box; with Ctrl, drags take marks off." },
+  { Tool::Pen,            ui::Sprite::Pen,            "",    "Draw on the board, to show something -- in a shared game, the others see it too. The lines fade away. The middle mouse button, or Alt with the left one, draws whatever the tool." },
+};
+
+// The drop-downs' items, and the SGF property each sets.
+private constexpr const char* POSITION_NOTES[][2] = {
+  { "Position: -", "" }, { "Good for Black", "GB" }, { "Good for White", "GW" }, { "Even", "DM" }, { "Unclear", "UC" },
+};
+private constexpr const char* MOVE_NOTES[][2] = {
+  { "Move: -", "" }, { "Good move", "TE" }, { "Bad move", "BM" }, { "Interesting", "IT" }, { "Doubtful", "DO" },
+};
+
+private void Pin(agui::Widget& widget, agui::Style& style, i32 w, i32 h)
+{
+  style.setMinimalWidth(w);
+  style.setMaximalWidth(w);
+  style.setMinimalHeight(h);
+  style.setMaximalHeight(h);
+  widget.setSize(w, h, agui::SetSizeInfo());
+}
+
+private void PinWidth(agui::Style& style, i32 w)
+{
+  style.setMinimalWidth(w);
+  style.setMaximalWidth(w);
+}
+
+private agui::ImageWidget& Icon(const ui::GoSprites& sprites, ui::Sprite sprite, i32 side)
+{
+  agui::ImageWidget& icon = ui::make<agui::ImageWidget>(sprites.image(sprite));
+  icon.scaleToKeepTheRatio = true;
+  icon.setIgnoredByInteraction(true);
+  Pin(icon, icon.style, side, side);
+  return icon;
+}
+
+// "Honinbo Shusaku 4d", from a name and a rank either of which may be missing.
+private std::String Player(const sgf::Node& root, const char* name, const char* rank, const char* fallback)
+{
+  std::String text = root.get(name).empty() ? fallback : root.get(name);
+  if (!root.get(rank).empty()) text << "  " + root.get(rank);
+  return text;
+}
+namespace ui {
+
+// ---------------------------------------------------------------- building
+
+// ---------------------------------------------------------------- running
+
+}  // namespace ui
+// Whether any node of the game has a name or says how good its position or
+// move is.
+private bool Evaluated(const sgf::Node& root)
+{
+  constexpr std::StringView IDS[] = { "N", "GB", "GW", "DM", "UC", "TE", "BM", "IT", "DO" };
+  std::Vector<const sgf::Node*> left{ &root };
+  while (!left.empty()) {
+    const sgf::Node& node = *left.back();
+    left.pop_back();
+    for (const std::StringView id : IDS) {
+      if (node.has(id)) return true;
+    }
+    for (usize i = 0; i < node.childCount(); ++i) left.push_back(&node.child(i));
+  }
+  return false;
+}

@@ -1,0 +1,94 @@
+namespace agui
+{
+  /** Simple dummy class for a widget */
+  class EmptyWidget : public Widget
+  {
+  public:
+    implicit EmptyWidget(const EmptyWidgetStyle* parentStyle = &EmptyWidget::defaultStyle)
+      : style(&this, parentStyle)
+    {}
+    virtual ~EmptyWidget() {}
+
+    virtual void paintBackgroundShadow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      if (paintEvent.graphics()->shadowView)
+        this.style.getGraphicalSet()->shadow.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.style.getGraphicalSet()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintBackgroundGlow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      if (paintEvent.graphics()->glowView)
+        this.style.getGraphicalSet()->glow.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      if (this.fixedRatio != 0)
+      {
+        if (setSizeInfo.vertical == Change::Squashing)
+          width = height * this.fixedRatio;
+        if (setSizeInfo.horizontal == Change::Squashing)
+        {
+          i32 newHeight = width / this.fixedRatio;
+          if (newHeight < height)
+            height = newHeight;
+          else
+            width = height * this.fixedRatio;
+        }
+        if (setSizeInfo.horizontal == Change::Stretching)
+          height = width / this.fixedRatio;
+      }
+      super::setSize(width, height, setSizeInfo);
+    }
+
+    virtual agui::Widget& setDragTarget(Window* dragTarget)
+    {
+      this.dragTarget = dragTarget;
+      return this;
+    }
+
+    virtual bool isMovable() const { return this.getDragTarget() != nullptr; }
+    virtual Window* getDragTarget() override { return this.dragTarget; }
+    virtual const Window* getDragTarget() const override { return this.dragTarget; }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      if (this.dragTarget)
+        return this.dragTarget->mouseDown(mouseEvent);
+      return false;
+    }
+
+    virtual bool mouseUp(const MouseEvent& mouseEvent) override
+    {
+      if (this.dragTarget)
+        return this.dragTarget->mouseUp(mouseEvent);
+      return false;
+    }
+
+    virtual bool mouseDrag(const MouseEvent& mouseEvent) override
+    {
+      Widget::mouseDrag(mouseEvent);
+      if (this.dragTarget)
+        return this.dragTarget->mouseDrag(mouseEvent);
+      return false;
+    }
+
+    static EmptyWidgetStyle defaultStyle;
+
+    EmptyWidgetStyle style;
+    Window* dragTarget = nullptr;
+    f64 fixedRatio = 0;
+  };
+}
+
+namespace agui
+{
+  EmptyWidgetStyle EmptyWidget::defaultStyle;
+}

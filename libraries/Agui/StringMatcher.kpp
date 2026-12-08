@@ -1,0 +1,14 @@
+namespace agui
+{
+  enum class StringMatcherResult { NoMatch, Match };
+
+  namespace StringMatcher
+  {
+    /** Case-insensitive substring match; filter is already lowercase. */
+    inline StringMatcherResult matchesSearchPattern(std::StringView text, const LowercaseString& filter)
+    {
+      return LowercaseString(std::String(text)).str().find(filter.str()) != std::String::npos
+        ? StringMatcherResult::Match : StringMatcherResult::NoMatch;
+    }
+  }
+}

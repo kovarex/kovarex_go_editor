@@ -1,0 +1,217 @@
+// The pages that come up over the editor -- New game, Game info, Settings,
+// Controls, the file browser, and the unsaved-changes question -- one at a time,
+// with a dark sheet over the editor behind. Each is a window of its own,
+// dragged by its title, centred when it opens.
+//
+// A page says what the player chose through takeAction(); doing it is the
+// App's business.
+
+namespace ui {
+class Pages : public agui::GenericTargetable {
+public:
+  enum class Page { None, NewGame, GameInfo, Settings, Controls, About, Host, Join, Files, Confirm };
+
+  enum class Action {
+    None,
+    StartGame,      // New game's Start: a game of settings.newGame
+    ApplyGameInfo,  // Game info's Apply: gameInfo.values()
+    FileChosen,     // the file browser's Open or Save: chosenFile()
+    Save,           // the unsaved-changes question, answered
+    Discard,
+    Associate,        // Settings: make .sgf files open here
+    SaveSettings,     // Settings' Save changes: keep what the page changed
+    DiscardSettings,  // Settings' Back: put back what there was when it opened
+    SaveControls,     // Controls' Confirm: keep the keys the page changed
+    OpenProjectPage,  // About's link: the project's page in the browser
+    Online,           // the Host or Join page asked for onlineRequest(), about contact() for a contact
+    Back,           // a page's Back or Cancel: nothing to do, and nothing waiting on it either
+  };
+
+  // Adds itself to `gui`. Do this after the editor, so the pages draw on top.
+  Pages(agui::Gui& gui, Theme& theme, Settings& config);
+
+  ~Pages()
+  {
+    for (Page p : { Page::Confirm, Page::Files, Page::Join, Page::Host, Page::About, Page::Controls, Page::Settings, Page::GameInfo, Page::NewGame }) {
+      this.gui.remove(this.window(p));
+    }
+    this.gui.remove(&this.dimmer);
+  }
+
+  Pages(const Pages&) = delete;
+  Pages& operator=(const Pages&) = delete;
+
+  void open(Page p)
+  {
+    this.page     = p;
+    this.recentre = true;
+    this.dimmer.setVisible(p != Page::None);
+    for (Page each : { Page::NewGame, Page::GameInfo, Page::Settings, Page::Controls, Page::About, Page::Host, Page::Join, Page::Files, Page::Confirm }) {
+      this.window(each)->setVisible(each == p);
+    }
+    // Whatever had the keyboard is behind the sheet now.
+    this.gui.clearFocus();
+  }
+
+  void close() { this.open(Page::None); }
+  bool isOpen() const { return this.page != Page::None; }
+  Page current() const { return this.page; }
+
+  // Centres a page when it opens or the screen changes size (in between, the
+  // player can drag it by its title bar) and keeps it on screen. Call after
+  // Gui::logic() so sizes are current.
+  void layout(i32 screenWidth, i32 screenHeight)
+  {
+    if (screenWidth != this.lastScreenWidth || screenHeight != this.lastScreenHeight) {
+      this.lastScreenWidth  = screenWidth;
+      this.lastScreenHeight = screenHeight;
+      this.recentre = true;
+    }
+
+    this.dimmer.setLocation(0, 0);
+    this.dimmer.setSize(screenWidth, screenHeight, agui::SetSizeInfo());
+
+    this.controls.fit(screenHeight);
+
+    agui::Window* shown = this.window(this.page);
+    if (!shown) return;
+    if (this.recentre && shown->getWidth() > 0) {  // not before its first layout
+      shown->setLocation((screenWidth - shown->getWidth()) / 2, (screenHeight - shown->getHeight()) / 2);
+      this.recentre = false;
+    }
+    shown->ensureWholeWindowIsOnScreen();
+  }
+
+  // The search of the page that is up, if it has one: focusSearch() opens
+  // it; cancelSearch() closes it, and says whether there was one open for
+  // Esc to close rather than the page. The shortcut is for their tooltips.
+  void focusSearch()
+  {
+    if (SearchBar* bar = this.search()) bar->focusSearch();
+  }
+
+  bool cancelSearch()
+  {
+    SearchBar* bar = this.search();
+    return bar && bar->clearAndHide();
+  }
+
+  void setSearchShortcut(const std::String& keys)
+  {
+    if (this.searchShortcut == keys) return;
+    this.searchShortcut = keys;
+    this.settings.searchBar().setShortcut(keys);
+    this.controls.searchBar().setShortcut(keys);
+  }
+
+  Action takeAction()
+  {
+    const Action a = this.pending;
+    this.pending = Action::None;
+    return a;
+  }
+
+  const std::filesystem::path& chosenFile() const { return this.chosen; }
+  // What the Online page asked for, and which of settings.online.contacts
+  // Connect or Forget is about.
+  OnlinePage::Request onlineRequest() const { return this.request; }
+  usize contact() const { return this.chosenContact; }
+
+  NewGamePage  newGame;
+  GameInfoPage gameInfo;
+  SettingsPage settings;
+  ControlsPage controls;
+  AboutPage    about;
+  OnlinePage   host;
+  OnlinePage   join;
+  FilePage     files;
+  ConfirmPage  confirm;
+
+private:
+  agui::Window* window(Page p)
+  {
+    switch (p) {
+    case Page::NewGame:  return &this.newGame.root();
+    case Page::GameInfo: return &this.gameInfo.root();
+    case Page::Settings: return &this.settings.root();
+    case Page::Controls: return &this.controls.root();
+    case Page::About:    return &this.about.root();
+    case Page::Host:     return &this.host.root();
+    case Page::Join:     return &this.join.root();
+    case Page::Files:    return &this.files.root();
+    case Page::Confirm:  return &this.confirm.root();
+    case Page::None:
+    }
+    return nullptr;
+  }
+
+  SearchBar*    search()
+  {
+    switch (this.page) {
+    case Page::Settings: return &this.settings.searchBar();
+    case Page::Controls: return &this.controls.searchBar();
+    default:             return nullptr;
+    }
+  }  // the page's, if it has one
+
+  void          finish(Action action)
+  {
+    this.pending = action;
+    this.close();
+  }
+
+  void          ask(OnlinePage::Request asked, usize contact)
+  {
+    this.request       = asked;
+    this.chosenContact = contact;
+    this.pending       = Action::Online;
+  }
+
+  agui::Gui& gui;
+
+  // Goes into the Gui before the pages, so it darkens the editor behind
+  // without touching the page over it.
+  agui::EmptyWidget dimmer;
+
+  Action                pending = Action::None;
+  Page                  page    = Page::None;
+  std::filesystem::path chosen;
+  usize                chosenContact = 0;
+  OnlinePage::Request   request       = OnlinePage::Request::Leave;
+  std::Optional<std::String> searchShortcut;  // what the search tooltips were given
+  bool recentre = true;
+  i32  lastScreenWidth = 0, lastScreenHeight = 0;
+};
+}  // namespace ui
+
+namespace ui {
+Pages::Pages(agui::Gui& gui, Theme& theme, Settings& config)
+    : newGame(theme, config.newGame, [&this] { this.finish(Action::StartGame); }, [&this] { this.finish(Action::Back); })
+    , gameInfo(theme, [&this] { this.finish(Action::ApplyGameInfo); }, [&this] { this.finish(Action::Back); })
+    , settings(theme, config, [&this] { this.pending = Action::Associate; }, [&this] { this.finish(Action::SaveSettings); },
+               [&this] { this.finish(Action::DiscardSettings); })
+    , controls(theme, config, [&this] { this.finish(Action::SaveControls); }, [&this] { this.finish(Action::Back); })
+    , about(theme, [&this] { this.pending = Action::OpenProjectPage; }, [&this] { this.finish(Action::Back); })
+    , host(theme, config.online, OnlinePage::Mode::Host,
+           [&this](OnlinePage::Request request, usize contact) { this.ask(request, contact); },
+           [&this] { this.finish(Action::Back); })
+    , join(theme, config.online, OnlinePage::Mode::Join,
+           [&this](OnlinePage::Request request, usize contact) { this.ask(request, contact); },
+           [&this] { this.finish(Action::Back); })
+    , files(theme,
+            [&this](const std::filesystem::path& path) {
+              this.chosen = path;
+              this.finish(Action::FileChosen);
+            },
+            [&this] { this.finish(Action::Back); })
+    , confirm(theme, [&this] { this.finish(Action::Save); }, [&this] { this.finish(Action::Discard); }, [&this] { this.finish(Action::Back); })
+    , gui(gui)
+{
+  this.dimmer.style.setParent(&theme.dimmer);
+  gui.add(&this.dimmer);  // before the pages, so they are not dimmed too
+  for (Page p : { Page::NewGame, Page::GameInfo, Page::Settings, Page::Controls, Page::About, Page::Host, Page::Join, Page::Files, Page::Confirm }) {
+    gui.add(this.window(p));
+  }
+  this.open(Page::None);
+}
+}  // namespace ui

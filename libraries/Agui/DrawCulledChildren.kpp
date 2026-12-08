@@ -1,0 +1,48 @@
+namespace agui
+{
+  template<class DrawCallback>
+  void drawCulledChildren(Widget& parent,
+                          Graphics* graphicsContext,
+                          const Point& absolutePosition,
+                          const i32 leftPadding,
+                          const i32 topPadding,
+                          DrawCallback drawCallback)
+  {
+    if (!parent.isCullingDrawing())
+    {
+      for (Widget* widget : agui::Widget::VisibleChildren(&parent))
+        if (widget->shouldRender())
+          drawCallback(widget);
+      return;
+    }
+
+    constexpr i32 extraSize = 16;
+    const Rectangle clippingRectangle = graphicsContext->getClippingRectangle();
+
+    bool drewAny = false;
+    i32 firstXDrawn = 0;
+    i32 lastXDrawn = 0;
+    for (Widget* widget : agui::Widget::VisibleChildren(&parent))
+      if (widget->shouldRender())
+      {
+        const Point widgetPosition = Point(absolutePosition, widget->getLocation(), leftPadding, topPadding);
+        const Dimension size = widget->getSize();
+        const Rectangle widgetRectangle = Rectangle(Point(widgetPosition.x - extraSize, widgetPosition.y - extraSize),
+                                                    Dimension(size.width + extraSize * 2, size.height + extraSize * 2));
+        if (clippingRectangle.collide(widgetRectangle))
+        {
+          if (!drewAny)
+          {
+            firstXDrawn = widgetPosition.x;
+            drewAny = true;
+          }
+          lastXDrawn = widgetRectangle.x + widgetRectangle.width;
+          drawCallback(widget);
+        }
+        else if (drewAny &&
+                 widgetRectangle.x >= firstXDrawn &&
+                 widgetRectangle.x + widgetRectangle.width <= lastXDrawn)
+          break;
+      }
+  }
+}

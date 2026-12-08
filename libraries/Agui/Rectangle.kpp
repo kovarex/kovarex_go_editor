@@ -1,0 +1,143 @@
+namespace agui
+{
+  /** Integer Rectangle. Also used for clipping rectangles.*/
+  class Rectangle
+  {
+  public:
+    Rectangle() = default;
+    Rectangle(i32 x, i32 y, i32 width, i32 height)
+      : x(x)
+      , y(y)
+      , width(width)
+      , height(height)
+    {}
+    Rectangle(Point leftTop, Point rightBottom)
+      : x(leftTop.x)
+      , y(leftTop.y)
+      , width(rightBottom.x - leftTop.x)
+      , height(rightBottom.y - leftTop.y)
+    {}
+    Rectangle(Point location, Dimension size)
+      : x(location.x)
+      , y(location.y)
+      , width(size.width)
+      , height(size.height)
+    {}
+
+    Rectangle operator&(const Rectangle& other) const
+    {
+      i32 left = Math::max(this.getLeft(), other.getLeft());
+      i32 right = Math::min(this.getRight(), other.getRight());
+      i32 top = Math::max(this.getTop(), other.getTop());
+      i32 bottom = Math::min(this.getBottom(), other.getBottom());
+
+      if (left >= right || top >= bottom)
+        return Rectangle();
+      else
+        return Rectangle(left, top, right - left, bottom - top);
+    }
+
+    void operator&=(const Rectangle& other) { this = (this & other); }
+
+    void operator|=(const Rectangle& other)
+    {
+      i32 left = Math::min(this.getLeft(), other.getLeft());
+      i32 right = Math::max(this.getRight(), other.getRight());
+      i32 top = Math::min(this.getTop(), other.getTop());
+      i32 bottom = Math::max(this.getBottom(), other.getBottom());
+      this = Rectangle(left, top, right - left, bottom - top);
+    }
+
+    void operator+=(const Point& point) { this.x += point.x; this.y += point.y; }
+    bool operator==(const Rectangle& other) const { return this.x == other.x && this.y == other.y && this.width == other.width && this.height == other.height; }
+    std::String str() const { return std::toString("{{", this.x, ", ", this.y, "}, {", this.width, ", ", this.height, "}}"); }
+
+    bool pointInside(const Point& p) const
+    {
+      if (p.x < this.x)
+        return false;
+      if (p.y < this.y)
+        return false;
+      if (p.x >= this.x + this.width)
+        return false;
+      if (p.y >= this.y + this.height)
+        return false;
+      return true;
+    }
+
+    i32 getWidth() const { return this.width; }
+    i32 getHeight() const { return this.height; }
+    i32 getTop() const { return this.y; }
+    i32 getLeft() const { return this.x; }
+    i32 getBottom() const { return this.y + this.height; }
+    i32 getRight() const { return this.x + this.width; }
+    i32 getCenterX() const { return this.x + this.width / 2; } /// rounded down (for odd width)
+    i32 getCenterY() const { return this.y + this.height / 2; } /// rounded down (for odd height)
+    void clear() { this = Rectangle(); }
+    bool empty() const { return this.width == 0 && this.height == 0; }
+
+    bool collide(Rectangle other) const
+    {
+      if (this.x > other.getRight())
+        return false;
+      if (this.y > other.getBottom())
+        return false;
+      if (this.getRight() < other.x)
+        return false;
+      if (this.getBottom() < other.y)
+        return false;
+
+      return true;
+    }
+
+    bool contains(Rectangle other) const
+    {
+      return other.x >= this.x &&
+             other.y >= this.y &&
+             other.getRight() <= this.getRight() &&
+             other.getBottom() <= this.getBottom();
+    }
+
+    bool collide(Point point) const
+    {
+      if (this.x > point.x)
+        return false;
+      if (this.y > point.y)
+        return false;
+      if (this.getRight() < point.x)
+        return false;
+      if (this.getBottom() < point.y)
+        return false;
+
+      return true;
+    }
+
+    Dimension getSize() const { return Dimension(this.width, this.height); }
+    Point getLeftTop() const { return Point(this.getLeft(), this.getTop()); }
+    Point getTopRight() const { return Point(this.getRight(), this.getTop()); }
+    Point getBottomLeft() const { return Point(this.getLeft(), this.getBottom()); }
+    Point getRightBottom() const { return Point(this.getRight(), this.getBottom()); }
+    Point getCenter() const { return Point(this.getCenterX(), this.getCenterY()); } /// rounded down (for odd width or height)
+
+    Rectangle operator+(Point other) const
+    {
+      Rectangle result = this;
+      result.x += other.x;
+      result.y += other.y;
+      return result;
+    }
+
+    Rectangle operator-(Point other) const
+    {
+      Rectangle result = this;
+      result.x -= other.x;
+      result.y -= other.y;
+      return result;
+    }
+
+    i32 x = 0;
+    i32 y = 0;
+    i32 width = 0;
+    i32 height = 0;
+  };
+}

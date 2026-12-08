@@ -1,0 +1,40 @@
+namespace agui
+{
+  class FlyingText
+  {
+  protected:
+    FlyingText(std::String&& text, Color color, const Font* font, u32 timeToLive, f32 customSpeed = -1)
+      : text(std::move(text))
+      , color(color)
+      , font(font)
+      , timeToLive(timeToLive)
+    {
+      if (customSpeed == -1)
+      {
+        this.speed = FlyingText::calculateSpeed(this.text, this.font);
+        this.timeToLive /= this.speed;
+      }
+      else
+        this.speed = customSpeed / 60;
+    }
+
+    f32 getShiftY(f32 scale) const { return -this.speed / scale * this.age; }
+  public:
+    bool update() { return ++this.age >= this.timeToLive; } // Returns true if it should be removed.
+
+    static f32 calculateSpeed(std::StringView text, const Font* font)
+    {
+      static constexpr i32 BASE_WIDTH = 155;
+      const i32 textWidth = font->getTextWidth(text, RichTextSetting::Enabled);
+      f32 speed = textWidth > BASE_WIDTH ? f32(BASE_WIDTH) / textWidth : 1;
+      return Math::max(speed, 0.5f);
+    }
+
+    std::String text;
+    Color color;
+    const Font* font = nullptr;
+    f32 speed;
+    u32 timeToLive;
+    u32 age = 0;
+  };
+}

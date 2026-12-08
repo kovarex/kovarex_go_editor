@@ -1,0 +1,275 @@
+// TCP, as plainly as it can be put and the same on Windows and Linux: a
+// connection that is never waited on -- pump() moves whatever can be moved
+// this frame and returns -- and a listener that accepts them.
+//
+// Nothing here includes raylib or windows.h in its header (Windows' socket
+// headers are windows.h's, and it and raylib.h can't share a file).
+
+namespace net {
+class Socket {
+public:
+  // Connects to `host` (a name or an address) on `port`. Blocks for as long
+  // as looking the name up and connecting take, so it is for a thread of its
+  // own. Null with the reason in `error` if it can't.
+  static std::UniquePtr<Socket> connect(const std::String& host, i32 port, std::String* error)
+  {
+    Start();
+    addrinfo hints{};
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* found = nullptr;
+    if (getaddrinfo(host.c_str(), std::toString(port).c_str(), &hints, &found) != 0 || !found) {
+      if (error) *error = "Couldn't find " + host + ".";
+      return nullptr;
+    }
+    // The first of its addresses that answers.
+    std::UniquePtr<Socket> socket;
+    for (addrinfo* a = found; a && !socket; a = a->ai_next) {
+      const Handle h = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+      if (h == INVALID) continue;
+      if (::connect(h, a->ai_addr, i32(a->ai_addrlen)) == 0) {
+        socket.reset(new Socket(i64(h), Describe(a->ai_addr)));
+      } else {
+        Close(h);
+      }
+    }
+    freeaddrinfo(found);
+    if (!socket && error) *error = "Couldn't connect to " + host + ":" + std::toString(port) + ".";
+    return socket;
+  }
+
+  ~Socket() { Close(Handle(this.handle)); }
+  Socket(const Socket&) = delete;
+  Socket& operator=(const Socket&) = delete;
+
+  // Queued, and sent by pump() as fast as the other side takes it.
+  void send(std::StringView bytes) { this.out.append(bytes); }
+
+  // Reads whatever has arrived onto the end of `in`, and writes what it can
+  // of what is queued. False once the connection is closed, from either side.
+  bool pump(std::String& in)
+  {
+    if (this.closed) return false;
+    const Handle h = Handle(this.handle);
+
+    char buffer[16384];
+    for (;;) {
+      const i32 n = i32(::recv(h, buffer, i32(sizeof(buffer)), 0));
+      if (n > 0) {
+        in.append(buffer, usize(n));
+        continue;
+      }
+      if (n == 0 || !WouldBlock(LastError())) this.closed = true;  // closed, or broken
+      break;
+    }
+
+    while (!this.out.empty() && !this.closed) {
+      constexpr i32 FLAGS = 0;
+      const i32 n = i32(::send(h, this.out.data(), i32(this.out.size()), FLAGS));
+      if (n > 0) {
+        this.out.erase(0, usize(n));
+      } else {
+        if (!WouldBlock(LastError())) this.closed = true;
+        break;
+      }
+    }
+    return !this.closed;
+  }
+
+  // Who is at the other end, as "address:port".
+  const std::String& peer() const { return this.peerName; }
+
+private:
+  friend class Listener;
+
+  Socket(i64 handle, std::String peer)
+      : handle(handle)
+      , peerName(std::move(peer))
+  {
+    NonBlocking(Handle(handle));
+    NoDelay(Handle(handle));
+  }
+
+  i64 handle;
+  std::String   out;
+  std::String   peerName;
+  bool          closed = false;
+};
+
+class Listener {
+public:
+  // Listens on `port` on every address the machine has. Null with the reason
+  // in `error` if the port can't be had.
+  static std::UniquePtr<Listener> open(i32 port, std::String* error)
+  {
+    Start();
+    // IPv6 with IPv4 mapped onto it, so both kinds of address can connect; just
+    // IPv4 where there is no IPv6 (in a jail without it, say).
+    for (const bool six : { true, false }) {
+      const Handle h = ::socket(six ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      if (h == INVALID) continue;
+      if (six) {
+        i32 off = 0;
+        setsockopt(h, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&off), sizeof(off));
+      }
+      // A port just let go of can be had again at once, rather than in minutes.
+      when (config::platform == Platform::Linux) i32 on = 1;
+      if constexpr (config::platform == Platform::Linux)
+        setsockopt(h, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+
+      sockaddr_storage address{};
+      i32              length = 0;
+      if (six) {
+        auto* in = reinterpret_cast<sockaddr_in6*>(&address);
+        in->sin6_family = AF_INET6;
+        in->sin6_addr   = in6addr_any;
+        in->sin6_port   = htons(u16(port));
+        length          = sizeof(sockaddr_in6);
+      } else {
+        auto* in = reinterpret_cast<sockaddr_in*>(&address);
+        in->sin_family      = AF_INET;
+        if constexpr (config::platform == Platform::Windows)
+          in->sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+        if constexpr (config::platform == Platform::Linux)
+          in->sin_addr.s_addr = htonl(INADDR_ANY);
+        in->sin_port        = htons(u16(port));
+        length              = sizeof(sockaddr_in);
+      }
+      if (::bind(h, reinterpret_cast<sockaddr*>(&address), length) == 0 && ::listen(h, 16) == 0) {
+        return std::UniquePtr<Listener>(new Listener(i64(h)));
+      }
+      Close(h);
+    }
+    if (error) *error = "Couldn't listen on port " + std::toString(port) + ": is something else using it?";
+    return nullptr;
+  }
+
+  ~Listener() { Close(Handle(this.handle)); }
+  Listener(const Listener&) = delete;
+  Listener& operator=(const Listener&) = delete;
+
+  // A connection someone made, or null if nobody is waiting.
+  std::UniquePtr<Socket> accept()
+  {
+    sockaddr_storage address{};
+    socklen_t        length = sizeof(address);
+    const Handle     h      = ::accept(Handle(this.handle), reinterpret_cast<sockaddr*>(&address), &length);
+    if (h == INVALID) return nullptr;
+    return std::UniquePtr<Socket>(new Socket(i64(h), Describe(reinterpret_cast<sockaddr*>(&address))));
+  }
+
+private:
+  Listener(i64 handle)
+      : handle(handle)
+  {
+    NonBlocking(Handle(handle));
+  }
+
+  i64 handle;
+};
+
+// This machine's addresses -- the ones it reaches the internet from, IPv4 and
+// IPv6 -- for telling others where to connect to it.
+}  // namespace net
+
+// macro written out at its uses: WIN32_LEAN_AND_MEAN
+
+private when (config::platform == Platform::Windows) using Handle                   = SOCKET;
+private when (config::platform == Platform::Windows) constexpr Handle INVALID       = INVALID_SOCKET;
+private when (config::platform == Platform::Windows) i32  LastError() { return WSAGetLastError(); }
+private when (config::platform == Platform::Windows) bool WouldBlock(i32 error) { return error == WSAEWOULDBLOCK; }
+private when (config::platform == Platform::Windows) void Close(Handle h) { closesocket(h); }
+
+// Winsock has to be started before anything else of it is used; once is
+// enough, and it is never stopped -- the process ending does that.
+private when (config::platform == Platform::Windows) void Start()
+{
+  static const bool started = [] {
+    WSADATA data;
+    return WSAStartup(((WORD)(((BYTE)(((DWORD_PTR)(2)) & 0xff)) | ((WORD)((BYTE)(((DWORD_PTR)(2)) & 0xff))) << 8)), &data) == 0;
+  }();
+  (void)started;
+}
+
+private when (config::platform == Platform::Linux) using Handle             = i32;
+private when (config::platform == Platform::Linux) constexpr Handle INVALID = -1;
+private when (config::platform == Platform::Linux) i32  LastError() { return (*std::platform::errnoLocation()); }
+private when (config::platform == Platform::Linux) bool WouldBlock(i32 error) { return error == EAGAIN || error == EWOULDBLOCK; }
+private when (config::platform == Platform::Linux) void Close(Handle h) { ::close(h); }
+private when (config::platform == Platform::Linux) void Start() {}
+
+private void NonBlocking(Handle h)
+{
+  when (config::platform == Platform::Windows) u_long on = 1;
+  if constexpr (config::platform == Platform::Windows)
+    ioctlsocket(h, FIONBIO, &on);
+  if constexpr (config::platform == Platform::Linux)
+    fcntl(h, F_SETFL, fcntl(h, F_GETFL, 0) | O_NONBLOCK);
+}
+
+// Moves are a few bytes: sent at once rather than held back to fill a packet.
+private void NoDelay(Handle h)
+{
+  i32 on = 1;
+  setsockopt(h, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+}
+
+private std::String Describe(const sockaddr* address)
+{
+  char text[INET6_ADDRSTRLEN] = {};
+  i32  port = 0;
+  if (address->sa_family == AF_INET) {
+    const auto* in = reinterpret_cast<const sockaddr_in*>(address);
+    inet_ntop(AF_INET, &in->sin_addr, text, sizeof(text));
+    port = ntohs(in->sin_port);
+  } else if (address->sa_family == AF_INET6) {
+    const auto* in = reinterpret_cast<const sockaddr_in6*>(address);
+    inet_ntop(AF_INET6, &in->sin6_addr, text, sizeof(text));
+    port = ntohs(in->sin6_port);
+  }
+  return std::String(text) + ":" + std::toString(port);
+}
+namespace net {
+
+std::Vector<std::String> LocalAddresses()
+{
+  Start();
+  // The address this machine would reach the internet from: a UDP socket
+  // "connected" towards a public address, which sends nothing, but makes the
+  // system choose. Then IPv6 the same way.
+  std::Vector<std::String> found;
+  struct Try {
+    i32         family;
+    const char* address;
+  };
+  for (const Try t : { Try{ AF_INET, "8.8.8.8" }, Try{ AF_INET6, "2001:4860:4860::8888" } }) {
+    const Handle h = ::socket(t.family, SOCK_DGRAM, IPPROTO_UDP);
+    if (h == INVALID) continue;
+    sockaddr_storage to{};
+    i32              length = 0;
+    if (t.family == AF_INET) {
+      auto* in = reinterpret_cast<sockaddr_in*>(&to);
+      in->sin_family = AF_INET;
+      in->sin_port   = htons(53);
+      inet_pton(AF_INET, t.address, &in->sin_addr);
+      length = sizeof(sockaddr_in);
+    } else {
+      auto* in = reinterpret_cast<sockaddr_in6*>(&to);
+      in->sin6_family = AF_INET6;
+      in->sin6_port   = htons(53);
+      inet_pton(AF_INET6, t.address, &in->sin6_addr);
+      length = sizeof(sockaddr_in6);
+    }
+    if (::connect(h, reinterpret_cast<sockaddr*>(&to), length) == 0) {
+      sockaddr_storage mine{};
+      socklen_t        mineLength = sizeof(mine);
+      if (getsockname(h, reinterpret_cast<sockaddr*>(&mine), &mineLength) == 0) {
+        std::String described = Describe(reinterpret_cast<sockaddr*>(&mine));
+        found.push_back(described.substr(0, described.rfind(':')));  // the address, not the port
+      }
+    }
+    Close(h);
+  }
+  return found;
+}
+}  // namespace net

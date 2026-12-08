@@ -1,0 +1,88 @@
+namespace agui
+{
+  class GraphStyle : public Style
+  {
+  private:
+  public:
+    GraphStyle(const GraphStyle* parent = nullptr)
+      : GraphStyle(nullptr, parent)
+    {}
+
+    GraphStyle(Widget* relatedWidget, const GraphStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const GraphStyle* getParent() const { return static_cast<const GraphStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.backgroundColor.reset();
+      this.lineColors.reset();
+      this.minimalHorizontalLabelSpacing.reset();
+      this.minimalVerticalLabelSpacing.reset();
+      this.horizontalLabelsMargin.reset();
+      this.verticalLabelsMargin.reset();
+      this.graphTopMargin.reset();
+      this.graphRightMargin.reset();
+      this.dataLineHighlightDistance.reset();
+      this.selectionDotRadius.reset();
+      this.gridLinesColor.reset();
+      this.guideLinesColor.reset();
+      this.horizontalLabelStyle.reset();
+      this.verticalLabelStyle.reset();
+      this.font = nullptr;
+    }
+
+    const Color& getBackgroundColor() const { return *this.getProperty(&GraphStyle::backgroundColor); }
+    void setBackgroundColor(const Color& backgroundColor) { this.backgroundColor.reset(new Color(backgroundColor)); }
+    const std::Vector<Color>& getLineColors() const { return *this.getProperty(&GraphStyle::lineColors); }
+    void setLineColors(const std::Vector<Color>& lineColors) { this.lineColors.reset(new std::Vector<Color>(lineColors)); }
+    f64 getMinimalHorizontalLabelSpacing() const { return this.getProperty(&GraphStyle::minimalHorizontalLabelSpacing); }
+    void setMinimalHorizontalLabelSpacing(f64 minimalHorizontalLabelSpacing) { this.minimalHorizontalLabelSpacing = minimalHorizontalLabelSpacing; }
+    u32 getMinimalVerticalLabelSpacing() const { return this.getProperty(&GraphStyle::minimalVerticalLabelSpacing); }
+    void setMinimalVerticalLabelSpacing(u32 minimalVerticalLabelSpacing) { this.minimalVerticalLabelSpacing = minimalVerticalLabelSpacing; }
+    u32 getHorizontalLabelsMargin() const { return this.getProperty(&GraphStyle::horizontalLabelsMargin); }
+    void setHorizontalLabelsMargin(u32 horizontalLabelsMargin) { this.horizontalLabelsMargin = horizontalLabelsMargin; }
+    u32 getVerticalLabelsMargin() const { return this.getProperty(&GraphStyle::verticalLabelsMargin); }
+    void setVerticalLabelsMargin(u32 verticalLabelsMargin) { this.verticalLabelsMargin = verticalLabelsMargin; }
+    u32 getGraphTopMargin() const { return this.getProperty(&GraphStyle::graphTopMargin); }
+    void setGraphTopMargin(u32 graphTopMargin) { this.graphTopMargin = graphTopMargin; }
+    u32 getGraphRightMargin() const { return this.getProperty(&GraphStyle::graphRightMargin); }
+    void setGraphRightMargin(u32 graphRightMargin) { this.graphRightMargin = graphRightMargin; }
+    u32 getDataLineHighlightDistance() const { return this.getProperty(&GraphStyle::dataLineHighlightDistance); }
+    void setDataLineHighlightDistance(u32 dataLineHighlightDistance) { this.dataLineHighlightDistance = dataLineHighlightDistance; }
+    u32 getSelectionDotRadius() const { return this.getProperty(&GraphStyle::selectionDotRadius); }
+    void setSelectionDotRadius(u32 selectionDotRadius) { this.selectionDotRadius = selectionDotRadius; }
+    const Color& getGridLinesColor() const { return *this.getProperty(&GraphStyle::gridLinesColor); }
+    void setGridLinesColor(const Color& gridLinesColor) { this.gridLinesColor.reset(new Color(gridLinesColor)); }
+    const Color& getGuideLinesColor() const { return *this.getProperty(&GraphStyle::guideLinesColor); }
+    void setGuideLinesColor(const Color& guideLinesColor) { this.guideLinesColor.reset(new Color(guideLinesColor)); }
+    const LabelStyle* getHorizontalLabelStyle() const { return this.getProperty(&GraphStyle::horizontalLabelStyle); }
+    LabelStyle* initHorizontalLabelStyle() { return this.initProperty(&GraphStyle::horizontalLabelStyle); }
+    const LabelStyle* getVerticalLabelStyle() const { return this.getProperty(&GraphStyle::verticalLabelStyle); }
+    LabelStyle* initVerticalLabelStyle() { return this.initProperty(&GraphStyle::verticalLabelStyle); }
+    const Font* getFont() const { return this.getProperty(&GraphStyle::font); }
+    void setFont(const Font* font) { this.setProperty(&GraphStyle::font, font); }
+
+  private:
+    std::UniquePtr<Color> backgroundColor;
+    std::UniquePtr<std::Vector<Color>> lineColors;
+    std::Optional<f64> minimalHorizontalLabelSpacing;
+    std::Optional<u32> minimalVerticalLabelSpacing;
+    std::Optional<u32> horizontalLabelsMargin;
+    std::Optional<u32> verticalLabelsMargin;
+    std::Optional<u32> graphTopMargin;
+    std::Optional<u32> graphRightMargin;
+    std::Optional<u32> dataLineHighlightDistance;
+    std::Optional<u32> selectionDotRadius;
+    std::UniquePtr<Color> gridLinesColor;
+    std::UniquePtr<Color> guideLinesColor;
+    std::UniquePtr<LabelStyle> horizontalLabelStyle;
+    std::UniquePtr<LabelStyle> verticalLabelStyle;
+    const Font* font = nullptr;
+  };
+}

@@ -1,0 +1,398 @@
+namespace agui
+{
+  /** Movable and resizable Frame / Window. */
+  class Window : public Frame
+  {
+  public:
+    enum class HeightRule
+    {
+      MaxScreenHeight,
+      MaxScreenHeightWithExtraSpace,
+      ReasonableMinimumAndMaxScreenWithExtraSpace,
+      ConstantScreenHeightWithExtraSpace,
+      ConstantScreenHeight,
+    };
+
+    // Positioning when anchorToPointOrder or anchorToWidgetOrder is set.
+    // First part is about the reference, second is the position towards it
+    enum class AnchorType
+    {
+      CenterToCenter, // widget centers overlap
+      CenterUnderCenter,
+      BottomLeftToRight,
+      // the window's top-left corner is anchored to the anchor's bottom-left corner if there is enough vertical space
+      BottomRightToLeft, // the window's top-right corner is anchored to the anchor's bottom-right corner
+      CenterLeftToLeft, // centered vertically and going left from the anchor's left side
+      TopLeftToRight,
+      // the window's bottom-left corner is anchored to the anchor's top-left corner if there is enough vertical space.
+      TopLeftToLeft, // the window's top-right corner is anchored to the anchor's top-left corner
+      TopRightToRight,
+    };
+
+    implicit Window(GuiDirection direction, const FrameStyle* parentStyle = nullptr, HeightRule heightRule = HeightRule::MaxScreenHeightWithExtraSpace, const std::String& title = "");
+    Window(GuiDirection direction, HeightRule heightRule)
+      : Window(direction, nullptr, heightRule)
+    {}
+
+    Window(GuiDirection direction, const std::String& title)
+      : Frame(direction, title)
+      , heightRule(HeightRule::MaxScreenHeightWithExtraSpace)
+    {
+      this.layout->autoDestructWhenRemovedFromParent();
+      this.addPrivateChild(this.layout);
+    }
+
+    virtual void setContentSize(i32 width, i32 height) override
+    {
+      i32 maxTitleWidth = this.style.getTitleStyle()->getFont()->getTextWidth(this.title.getText(), RichTextSetting::Enabled) + this.style.getTitleStyle()->getLeftPadding() + this.style.getTitleStyle()->getRightPadding();
+      super::setContentSize(std::max(width, maxTitleWidth), height + this.getTopPartHeight());
+    }
+
+    virtual void resizeToContents() override
+    {
+      agui::Dimension originalSize = this.getSize();
+      super::resizeToContents();
+      if (this.isMain && this.autoEnsureWholeWindowIsVisible && (originalSize.width < this.getWidth() || originalSize.height < this.getHeight()))
+        this.ensureWholeWindowIsOnScreen();
+      if (this.autoCenterOrdered)
+      {
+        this.autoCenterOrdered = false;
+        this.center();
+      }
+      this.anchor();
+    }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      if (!this.isMovable())
+        return false;
+      this.moving = true;
+      this.dragPoint = mouseEvent.getPosition();
+      return true;
+    }
+
+    virtual bool mouseDrag(const MouseEvent& mouseEvent) override
+    {
+      if (!this.moving || mouseEvent.getSourceWidget() == &this)
+        return super::mouseDrag(mouseEvent);
+
+      Window* dragTarget = this.getDragTarget();
+      i32 deltaX = mouseEvent.getPosition().x - this.dragPoint.x + dragTarget->getLocation().x;
+      i32 deltaY = mouseEvent.getPosition().y - this.dragPoint.y + dragTarget->getLocation().y;
+
+      const Point before = this.getLocation();
+      dragTarget->setLocation(deltaX, deltaY);
+      this.anchorToWidgetOrder.clear();
+      if (this.getLocation() != before)
+        dragTarget->dispatchMouseDrag(mouseEvent.copyWithNewSource(dragTarget));
+      return true;
+    }
+
+    virtual bool isMovable() const
+    {
+      return this.getDragTarget() != nullptr;
+    } // if dragging the caption bar (top of the frame) will result in moving the Frame.
+
+    virtual bool mouseUp(const MouseEvent&) override
+    {
+      if (!this.moving)
+        return false;
+      this.moving = false;
+      return false;
+    }
+
+    virtual bool dragOnlyByLeftMouseButton() const override { return true; }
+
+    void dispatchCentered()
+    {
+      for (Listener& listener : EventDispatchHelper(&this, this.actionListeners, Listener::Type::OnCentered))
+        listener.onCenter();
+    }
+
+    virtual void displaySizeChanged() override
+    {
+      super::displaySizeChanged();
+      this.updateMaximumSize();
+      if (this.autoCenterEnabled)
+        this.autoCenterOrdered = true;
+    }
+
+    void ensureWholeWindowIsOnScreen()
+    {
+      if (this.getGui() == nullptr)
+        return;
+      if (this.getParent() != this.getGui()->getTop())
+        return;
+      agui::Point adjustedLocation = this.getLocation();
+      adjustedLocation.x = std::max(0, adjustedLocation.x);
+      if (this.getWidth() <= Gui::instance->getGraphicsContext()->getDisplaySize().width)
+        adjustedLocation.x = std::min(Gui::instance->getGraphicsContext()->getDisplaySize().width - this.getWidth(), adjustedLocation.x);
+      else
+        adjustedLocation.x = 0;
+      adjustedLocation.y = std::max(0, adjustedLocation.y);
+      if (this.getHeight() <= Gui::instance->getGraphicsContext()->getDisplaySize().height)
+        adjustedLocation.y = std::min(Gui::instance->getGraphicsContext()->getDisplaySize().height - this.getHeight(), adjustedLocation.y);
+      else
+        adjustedLocation.y = 0;
+      if (adjustedLocation != this.getLocation())
+        this.setLocation(adjustedLocation.x, adjustedLocation.y);
+    }
+
+    virtual bool previousMod() { return false; }
+
+    void initAsMain(bool autocenter = true)
+    {
+      this.isMain = true;
+      Gui::instance->focusManager.onMainWindowCreated(&this);
+      if (autocenter)
+      {
+        this.autoCenterEnabled = true;
+        this.autoCenterOrdered = true;
+      }
+      assert(!this.getParent());
+      Gui::instance->add(&this);
+      Gui::instance->requestBringWidgetToFront(&this);
+      this.setDragTarget(&this);
+      this.updateMaximumSize();
+    }
+
+    virtual void clear() override { this.layout->clear(); }
+
+    void anchorToPoint(agui::Point point, AnchorType anchorType = AnchorType::CenterToCenter)
+    {
+      this.anchorToPointOrder = point;
+      this.anchorType = anchorType;
+    }
+
+    void anchorToPoint(const agui::Widget* widget, AnchorType anchorType = AnchorType::CenterToCenter)
+    {
+      if (anchorType == AnchorType::CenterToCenter)
+        this.anchorToPoint(widget->getAbsoluteRectangle().getCenter(), anchorType);
+      else
+        assert(false); // type not implemented
+    } // takes a point from the widget as reference
+
+    void anchorToPoint(const agui::Widget& widget, AnchorType anchorType = AnchorType::CenterToCenter)
+    {
+      if (anchorType == AnchorType::CenterToCenter)
+        this.anchorToPoint(widget.getAbsoluteRectangle().getCenter(), anchorType);
+      else
+        assert(false); // type not implemented
+    }
+
+    void anchorToWidget(agui::Widget& widget, AnchorType anchorType = AnchorType::BottomLeftToRight)
+    {
+      this.anchorToWidgetOrder = &widget;
+      this.anchorType = anchorType;
+      if (Gui* gui = this.getGui())
+        gui->addAnchoredWidget(this);
+    } // keeps the widget as reference
+
+    void positionToWidget(const agui::Widget* widget, AnchorType anchorType = AnchorType::CenterToCenter)
+    {
+      if (!this.getParent())
+      {
+        assert(false); // positioning widget that is not in the gui
+        return;
+      }
+
+      Point absoluteTarget;
+      Rectangle widgetRectangle(widget->getAbsoluteRectangle());
+
+      switch (anchorType)
+      {
+        case AnchorType::CenterToCenter:
+          absoluteTarget.x = widgetRectangle.getCenterX() - this.getWidth() / 2;
+          absoluteTarget.y = widgetRectangle.getCenterY() - this.getHeight() / 2;
+        case AnchorType::BottomLeftToRight:
+          absoluteTarget.x = widgetRectangle.x;
+          if (widgetRectangle.getBottom() + this.getHeight() > Gui::instance->getGraphicsContext()->getDisplaySize().height)
+            absoluteTarget.y = widgetRectangle.y - this.getHeight();
+          else
+            absoluteTarget.y = widgetRectangle.getBottom();
+        case AnchorType::BottomRightToLeft:
+          absoluteTarget.x = widgetRectangle.getRight() - this.getWidth();
+          if (widgetRectangle.getBottom() + this.getHeight() > Gui::instance->getGraphicsContext()->getDisplaySize().height)
+            absoluteTarget.y = widgetRectangle.y - this.getHeight();
+          else
+            absoluteTarget.y = widgetRectangle.getBottom();
+        case AnchorType::CenterLeftToLeft:
+          absoluteTarget.x = widgetRectangle.x - (this.getWidth() + this.style.getRightMargin());
+          absoluteTarget.y = widgetRectangle.getCenterY() - this.getHeight() / 2;
+        case AnchorType::TopLeftToRight:
+          absoluteTarget.x = widgetRectangle.x;
+          if (widgetRectangle.getTop() - this.getHeight() < 0)
+            absoluteTarget.y = widgetRectangle.getBottom();
+          else
+            absoluteTarget.y = widgetRectangle.y - this.getHeight();
+        case AnchorType::TopLeftToLeft:
+          absoluteTarget.x = widgetRectangle.x - (this.getWidth() + this.style.getRightMargin());
+          absoluteTarget.y = widgetRectangle.y;
+        case AnchorType::TopRightToRight:
+          absoluteTarget.x = widgetRectangle.x + widgetRectangle.width + this.style.getLeftMargin();
+          absoluteTarget.y = widgetRectangle.y;
+        default:
+          assert(false); // type not implemented
+      }
+      Point relativeTarget = absoluteTarget - this.getParent()->getAbsolutePosition() - this.getParent()->getContentRectangle().getLeftTop();
+      this.setLocation(relativeTarget);
+      this.ensureWholeWindowIsOnScreen();
+    } // one time positioning
+
+    void anchor()
+    {
+      assert(this.anchorToPointOrder.empty() || !this.anchorToWidgetOrder); // setting both makes no sense
+      this.anchorToPointInternal();
+      this.anchorToWidgetInternal();
+    }
+
+    bool checkAnchor()
+    {
+      if (!this.getParent())
+        return false;
+      if (!this.anchorToWidgetOrder)
+        return false;
+      this.anchor();
+      return true;
+    }
+
+    void autoCenter() { this.autoCenterEnabled = true; this.autoCenterOrdered = true; }
+    void forceAutoCenter() { this.autoCenter(); this.triggerResize(); }
+    void disableAutoCenter() { this.autoCenterEnabled = false; this.autoCenterOrdered = false; }
+
+    Window* getParentWindow()
+    {
+      Widget* gui = &this;
+      while ((gui = gui->getParent()))
+        if (Window* window = dynamic_cast<Window*>(gui))
+          return window;
+      return nullptr;
+    }
+
+    void checkFullscreenInParent()
+    {
+      if (!this.fullScreen)
+        return;
+      Window* parentWindow = this.getParentWindow();
+      if (!parentWindow)
+        return;
+      parentWindow->setFullScreen(true);
+      this.updateMaximumSize();
+    }
+
+    void setFullScreen(bool value)
+    {
+      this.fullScreen = value;
+      this.updateMaximumSize();
+    }
+
+    static u32 getMinimumDifferenceBetweenDisplayHeightAndWindowContentsHeight()
+    {
+      if (Gui::instance->isScreenHeightSmall())
+        return 24;
+      else
+        return 150;
+    }
+
+  private:
+    void updateMaximumSize()
+    {
+      if (this.fullScreen)
+      {
+        if (Window* parentWindow = this.getParentWindow())
+          if (parentWindow->fullScreen)
+          {
+            this.style.clearSizes();
+            return;
+          }
+        this.style.setSize(Gui::instance->getGraphicsContext()->getDisplaySize().width,
+                           Gui::instance->getGraphicsContext()->getDisplaySize().height);
+        return;
+      }
+
+      if (this.isMain)
+      {
+        switch (this.heightRule)
+        {
+        case HeightRule::MaxScreenHeight:
+          this.style.setMaximalHeight(Gui::instance->getGraphicsContext()->getDisplaySize().height);
+        case HeightRule::MaxScreenHeightWithExtraSpace:
+          this.style.setMaximalHeight(Gui::instance->getGraphicsContext()->getDisplaySize().height -
+                                      Gui::scale * This::getMinimumDifferenceBetweenDisplayHeightAndWindowContentsHeight());
+        case HeightRule::ReasonableMinimumAndMaxScreenWithExtraSpace:
+          this.style.setMinimalHeight(Gui::scale* 500);
+          this.style.setMaximalHeight(Gui::instance->getGraphicsContext()->getDisplaySize().height -
+                                      Gui::scale * This::getMinimumDifferenceBetweenDisplayHeightAndWindowContentsHeight());
+        case HeightRule::ConstantScreenHeightWithExtraSpace:
+          this.style.setConstantHeight(Gui::instance->getGraphicsContext()->getDisplaySize().height -
+                                       Gui::scale * This::getMinimumDifferenceBetweenDisplayHeightAndWindowContentsHeight());
+        case HeightRule::ConstantScreenHeight:
+          this.style.setConstantHeight(Gui::instance->getGraphicsContext()->getDisplaySize().height);
+        }
+      }
+    }
+
+    void center()
+    {
+      if (this.getParent() == Gui::instance->getTop())
+      {
+        agui::Rectangle rectangleForCentering;
+        if (!this.fullScreen)
+          rectangleForCentering = this.getGui()->getGraphicsContext()->rectangleForCentering(this);
+        else
+          rectangleForCentering = agui::Rectangle(agui::Point(0, 0),
+                                                  this.getGui()->getGraphicsContext()->getDisplaySize());
+        const agui::Point previous = this.getLocation();
+        this.setLocation(rectangleForCentering.x + (rectangleForCentering.width - this.getWidth()) / 2,
+                         rectangleForCentering.y + (rectangleForCentering.height - this.getHeight()) / 2);
+        this.ensureWholeWindowIsOnScreen();
+        if (this.getLocation() != previous)
+          this.dispatchCentered();
+      }
+    } // Centers the window in the middle of the screen.
+
+    void anchorToPointInternal()
+    {
+      if (this.anchorToPointOrder.empty())
+        return;
+      if (this.anchorType == AnchorType::CenterToCenter)
+        this.setLocation(this.anchorToPointOrder.x - this.getWidth() / 2, this.anchorToPointOrder.y - this.getHeight() / 2);
+      else
+        assert(false); // type not implemented
+      this.ensureWholeWindowIsOnScreen();
+      this.anchorToPointOrder = agui::Point::emptyPoint();
+    }
+
+    void anchorToWidgetInternal()
+    {
+      if (this.anchorToWidgetOrder)
+        this.positionToWidget(*this.anchorToWidgetOrder, this.anchorType);
+    }
+
+  public:
+    bool isMain = false;
+    bool autoEnsureWholeWindowIsVisible = true;
+  protected:
+    bool fullScreen = false;
+  private:
+    Point dragPoint;
+    bool moving = false;
+    bool autoCenterEnabled = false;
+    bool autoCenterOrdered = false;
+    agui::Point anchorToPointOrder = agui::Point::emptyPoint();
+    GenericTargeter<Widget> anchorToWidgetOrder;
+    AnchorType anchorType = AnchorType::CenterToCenter;
+    HeightRule heightRule;
+  };
+}
+
+namespace agui
+{
+  Window::Window(GuiDirection direction, const agui::FrameStyle* parentStyle, HeightRule heightRule, const std::String& title)
+    : Frame(direction, parentStyle, title)
+    , heightRule(heightRule)
+  {
+    this.layout->autoDestructWhenRemovedFromParent();
+    this.addPrivateChild(this.layout);
+  }
+}

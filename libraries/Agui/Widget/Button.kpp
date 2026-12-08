@@ -1,0 +1,263 @@
+namespace agui
+{
+  /** Button that can be pushed or toggled. */
+  class Button : public Clickable
+  {
+  public:
+    implicit Button(const ButtonStyle* parentStyle = &Button::defaultStyle)
+      : style(&this, parentStyle)
+    {}
+    virtual Style* getStyle() override { return &this.style; }
+    virtual Button* asButton() override { return &this; }
+    virtual const Button* asButton() const override { return &this; }
+
+    virtual bool shouldClipRendering() const override
+    {
+      const ElementImageSet* currentImageSet = this.getCurrentImageSet();
+      return currentImageSet->shadow.type == ElementImageSet::Layer::Type::None &&
+             currentImageSet->glow.type == ElementImageSet::Layer::Type::None;
+    }
+
+    virtual void paintBackgroundShadow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      if (paintEvent.graphics()->shadowView)
+        this.getCurrentImageSet()->shadow.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      this.getCurrentImageSet()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void paintBackgroundGlow(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      if (paintEvent.graphics()->glowView)
+        this.getCurrentImageSet()->glow.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+    }
+
+    virtual void modifyIsToggled(bool toggled) { this.toggled = toggled; } // Internally changes the toggled value.
+
+  protected:
+    virtual void changeClickState(Clickable::ClickState state) override
+    {
+      super::changeClickState(state);
+      this.updateLabelFontColor();
+    }
+
+    virtual void handleToggleClick(bool leftClick = true)
+    {
+      if (!this.toggled || this.isAutoUntoggling())
+      {
+        this.modifyIsToggled(!this.toggled);
+        this.modifyClickState();
+      }
+      this.dispatchToggle(leftClick);
+    } // Changes the toggled value to NOT toggled value and changes the button state to reflect it.
+
+  public:
+    virtual void modifyClickState() override
+    {
+      if (this.isDoingKeyAction)
+        return;
+      super::modifyClickState();
+    }
+
+    virtual void setToggleState(bool toggled)
+    {
+      if (this.toggled != toggled)
+      {
+        this.modifyIsToggled(toggled);
+        this.modifyClickState();
+      }
+    } // Manually changes the toggle state.
+
+    virtual bool isToggleButton() const override
+    {
+      return this.isButtonToggleButton;
+    } // @return True if this button can be toggled.
+
+    virtual bool isToggled() const override { return this.toggled; }
+    bool isToggledInternal() const { return this.toggled; }
+
+    void setToggleButton(bool toggleButton)
+    {
+      this.isButtonToggleButton = toggleButton;
+      if (!toggleButton)
+        this.toggled = false;
+      this.modifyClickState();
+    }
+
+    Widget& startToggle(bool toggled)
+    {
+      this.setToggleButton(true);
+      this.setToggleState(toggled);
+      return this;
+    }
+
+    bool isAutoUntoggling() const
+    {
+      return this.autoUntoggle;
+    } // @return whether the button will untoggle itself when it is toggled and then clicked.
+
+    void setAutoUntoggle(bool untoggle)
+    {
+      this.autoUntoggle = untoggle;
+    } // Sets if the button will untoggle itself when it is toggled and then clicked.
+
+    void setButtonState(Clickable::ClickState state); // Manually sets the button state. Will be changed when the button gets an event.
+
+    void resetState()
+    {
+      this.isDoingKeyAction = false;
+      this.isButtonToggleButton = false;
+      this.toggled = false;
+      this.autoUntoggle = true;
+      this.resetMouseState();
+    }
+
+    virtual void focusGained(TabbedIn tabbedIn) override
+    {
+      super::focusGained(tabbedIn);
+      this.isDoingKeyAction = false;
+      this.clickStateLocked = false;
+      this.modifyClickState();
+    }
+
+    virtual void focusLost() override
+    {
+      super::focusLost();
+      this.isDoingKeyAction = false;
+      this.clickStateLocked = false;
+      this.modifyClickState();
+    }
+
+    virtual bool shouldPlaySound() const override { return !this.toggled || this.autoUntoggle; }
+    virtual const ElementImageSet* getBorderImageSet() const override { return this.style.getDefaultGraphicalSet(); }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      super::mouseDown(mouseEvent);
+      return true;
+    }
+
+    virtual bool mouseClick(const MouseEvent& mouseEvent) override
+    {
+      if (!this.isIncludedInMouseButtonFilter(mouseEvent.getButton()))
+        return false;
+      if (this.isToggleButton())
+        this.handleToggleClick(mouseEvent.getButton() == MouseButton::LEFT);
+      return true;
+    }
+
+    virtual bool keyDown(const KeyEvent& keyEvent) override
+    {
+      if (keyEvent.getKey() != KEY_ENTER)
+        return super::keyDown(keyEvent);
+      this.isDoingKeyAction = true;
+      this.clickStateLocked = true;
+      this.changeClickState(ClickState::CLICKED);
+      return true;
+    }
+
+    virtual bool keyUp(const KeyEvent& keyEvent) override
+    {
+      if (!this.isDoingKeyAction)
+        return false;
+      this.isDoingKeyAction = false;
+      this.clickStateLocked = false;
+      if (keyEvent.getKey() == KEY_ENTER)
+      {
+        this.handleToggleClick();
+        this.modifyClickState();
+        this.dispatchConfirm(keyEvent);
+        return true;
+      }
+      return false;
+    }
+
+    i32 currentVerticalOffset() const
+    {
+      if (this.getClickStateForRendering() == ClickState::CLICKED || this.isToggled())
+        return this.style.getClickedVerticalOffset();
+      return 0;
+    }
+
+    virtual bool matchesSearch(const std::String&) const { return false; }
+    void addRemark(const std::String& remarkText) { this.addRemark(&agui::label(remarkText)); }
+
+    void addRemark(agui::Label* remark)
+    {
+      remark->style.setFontColor(this.getFontColor());
+      this.addPrivateChild(remark);
+    }
+
+    const ElementImageSet* getCurrentImageSet() const
+    {
+      if (this.isEnabled())
+        switch (this.getClickStateForRendering())
+        {
+          case ClickState::HOVERED:
+            if (this.toggled)
+              if (this.autoUntoggle)
+                return this.style.getSelectedHoveredGraphicalSet();
+              else
+                return this.style.getSelectedGraphicalSet(); // no reaction to hover when toggled and autotoggle is off, as the click should do nothing
+            return this.style.getHoveredGraphicalSet();
+          case ClickState::CLICKED:
+            if (this.toggled && this.autoUntoggle)
+              return this.style.getSelectedClickedGraphicalSet();
+            return this.style.getClickedGraphicalSet();
+          case ClickState::DEFAULT: return this.toggled ? this.style.getSelectedGraphicalSet() : this.style.getDefaultGraphicalSet();
+          default: throw std::LogicError("Unknown click state");
+        }
+      else
+        return this.style.getDisabledGraphicalSet();
+    }
+
+    Color getFontColor() const
+    {
+      if (this.isEnabled())
+        switch (this.state)
+        {
+          case ClickState::DEFAULT: return this.toggled ? this.style.getSelectedFontColor() : this.style.getDefaultFontColor();
+          case ClickState::HOVERED: return this.toggled ? this.style.getSelectedHoveredFontColor() : this.style.getHoveredFontColor();
+          case ClickState::CLICKED: return this.toggled ? this.style.getSelectedClickedFontColor() : this.style.getClickedFontColor();
+          default: throw std::LogicError("Unknown click state");
+        }
+      else
+        return this.style.getDisabledFontColor();
+    }
+
+    void updateLabelFontColor()
+    {
+      if (this.getPrivateChildCount() != 0)
+        if (Label* label = dynamic_cast<Label*>(this.getPrivateChildAt(0u)))
+          label->style.setFontColor(this.getFontColor());
+    }
+
+    virtual Widget& setEnabled(bool enabled) override
+    {
+      Widget& result = Clickable::setEnabled(enabled);
+      this.updateLabelFontColor();
+      return result;
+    }
+
+    static ButtonStyle defaultStyle;
+  private:
+    bool isDoingKeyAction = false;
+    bool isButtonToggleButton = false;
+    bool toggled = false;
+    bool autoUntoggle = false;
+    [[maybe_unused]] bool inputDisabled = false;
+  public:
+    bool strikethrough = false;
+    ButtonStyle style;
+  };
+}
+
+namespace agui
+{
+  ButtonStyle Button::defaultStyle;
+
+  void Button::setButtonState(Button::ClickState state) { this.changeClickState(state); }
+}

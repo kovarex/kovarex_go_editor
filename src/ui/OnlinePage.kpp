@@ -1,0 +1,304 @@
+// The Host and Join pages: sharing the game with other editors, so that
+// everyone can edit it and everyone sees the same position -- for teaching,
+// mostly. One class, in one of two modes.
+//
+// Both are made for the relay first. Host starts a session there, whose
+// invite code brings in someone new; or, without the relay, has this editor
+// host on a port. Join offers the people met before, to join them without a
+// code; a session by its invite code; or an editor that hosts, at its
+// address. Both end with the relay's address. With a session, either shows
+// who is in it, each in the colour their drawing on the board comes out in,
+// the invite code to pass on, and a way to leave.
+//
+// It edits the OnlineSetup the settings keep, so the name and the addresses
+// are there next time; the rest is the App's to do.
+
+  // namespace agui
+
+namespace ui {
+class OnlinePage : public agui::GenericTargetable {
+public:
+  // What the player asked for.
+  enum class Request {
+    Connect,     // join contact `index`: in their session, or in the room the two of you have
+    Forget,      // forget contact `index`
+    OpenRoom,    // a new session, in a new room on setup.relay
+    JoinRoom,    // the session whose invite code is setup.room, on setup.relay
+    Host,        // host a session on setup.port, without the relay
+    JoinDirect,  // join the editor hosting at setup.address
+    Leave,       // leave the session, or stop hosting it
+  };
+
+  // Hosting a session, or joining one: two pages of their own, with what
+  // they share -- the name, the relay's address, and the session once in it.
+  enum class Mode { Host, Join };
+
+  OnlinePage(Theme& theme, OnlineSetup& setup, Mode mode, std::Function<void(Request, usize index)> onRequest,
+             std::Function<void()> onBack)
+      : theme(theme)
+      , setup(setup)
+      , window(agui::GuiDirection::Vertical, mode == Mode::Host ? "Host" : "Join")
+      , onRequest(std::move(onRequest))
+  {
+    this.window.setDragTarget(&this.window);
+    agui::VerticalFlow& content = column(8);
+    const auto ask = [&this](Request request) { return [&this, request] { this.onRequest(request, 0); }; };
+
+    this.name = &Field();
+    this.name->setToolTip("What the others see you as.");
+    this.name->onTextEdit(&this, [&this] { this.setup.name = this.name->getText(); });
+    content << namedRow("Your name", *this.name);
+
+    const auto section = [&theme](const char* caption) -> agui::Frame& {
+      agui::Frame& frame = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.borderedFrame);
+      frame << agui::label(caption, &theme.captionLabel);
+      return frame;
+    };
+    const auto note = [&theme](const char* text) -> agui::Label& {
+      agui::Label& label = agui::label(text, &theme.dimLabel, agui::SingleLine::False);
+      label.style.setMaximalWidth(NOTE_W);
+      return label;
+    };
+
+    if (mode == Mode::Host) {
+      // A session on the relay, which anyone can reach.
+      agui::Frame& onRelay = section("On the relay");
+      agui::HorizontalFlow& start = row(8);
+      start.style.setHorizontallyStretchable(true);
+      start << agui::label("A new session, with the game here") << agui::pusher
+            << agui::button("Start", &this.window, ask(Request::OpenRoom));
+      onRelay << start
+            << note("Someone new joins with its invite code, which shows once it has started. The people you met can "
+                    "connect to you without one.");
+      content << onRelay;
+      this.sections.push_back(&onRelay);
+
+      // This editor hosting, which needs a port let through a router.
+      agui::Frame& direct = section("Without the relay");
+      this.port = &Field(80);
+      this.port->setToolTip("The port others connect to.");
+      this.port->onTextEdit(&this, [&this] {
+        const i32 value = atoi(this.port->getText().c_str());
+        if (value > 0 && value < 65536) this.setup.port = value;
+      });
+      agui::HorizontalFlow& hostRow = namedRow("Host on port", *this.port);
+      hostRow << agui::pusher << agui::button("Host", &this.window, ask(Request::Host));
+      // Enter in a field is the button on its row, as in any dialog.
+      this.port->onConfirm(&this, ask(Request::Host));
+      direct << hostRow
+             << note("The others connect to this computer's address, which shows once hosting starts. From outside "
+                     "your network, your router has to let the port through.");
+      content << direct;
+      this.sections.push_back(&direct);
+    } else {
+      // The people met before: one click to meet again.
+      this.contactSection = &section("People you met");
+      this.contactList    = &column(4);
+      *this.contactSection << *this.contactList
+                            << note("Connect to join them, no code needed: in their session if they are in one, or "
+                                    "they come to you when they connect to you. Nobody else can come in that way.");
+      this.contactSection->setVisible(false);
+      content << *this.contactSection;
+
+      // A session someone invited this editor to.
+      agui::Frame& invited = section("Invited");
+      this.code = &Field(120);
+      this.code->setToolTip("The invite code someone gave you.");
+      this.code->onTextEdit(&this, [&this] { this.setup.room = this.code->getText(); });
+      agui::HorizontalFlow& joinRow = namedRow("Invite code", *this.code);
+      joinRow << agui::pusher << agui::button("Join", &this.window, ask(Request::JoinRoom));
+      this.code->onConfirm(&this, ask(Request::JoinRoom));
+      invited << joinRow << note("Joining brings the session's game here, in place of this one.");
+      content << invited;
+      this.sections.push_back(&invited);
+
+      // An editor that hosts, without the relay.
+      agui::Frame& direct = section("Without the relay");
+      this.address = &Field(180);
+      this.address->setToolTip("The address of an editor that hosts, as its player tells you -- with the port after a "
+                               "colon if it isn't the usual one.");
+      this.address->onTextEdit(&this, [&this] { this.setup.address = this.address->getText(); });
+      agui::HorizontalFlow& directRow = namedRow("Editor's address", *this.address);
+      directRow << agui::pusher << agui::button("Join", &this.window, ask(Request::JoinDirect));
+      this.address->onConfirm(&this, ask(Request::JoinDirect));
+      direct << directRow;
+      content << direct;
+      this.sections.push_back(&direct);
+    }
+
+    // The relay's own address, seldom changed.
+    agui::Frame& server = section("Relay");
+    this.relay = &Field();
+    this.relay->setToolTip(std::String("The relay the sessions are on: ") + net::DEFAULT_RELAY + " unless you run your own.");
+    this.relay->onTextEdit(&this, [&this] { this.setup.relay = this.relay->getText(); });
+    server << namedRow("Address", *this.relay);
+    content << server;
+    this.sections.push_back(&server);
+
+    // In one.
+    this.sessionSection = &section("In a session");
+    this.state = &agui::label("", nullptr, agui::SingleLine::False);
+    this.state->style.setMaximalWidth(NOTE_W);
+    agui::HorizontalFlow& codeLine = row(8);
+    codeLine.style.setHorizontallyStretchable(true);
+    this.codeText = &agui::label("", &theme.headingLabel);
+    this.copy     = &agui::button("Copy code", &this.window, [&this] {
+      agui::SystemClipboard::copy(this.shown.code);
+      this.copy->setText(std::String("Copied"));
+    });
+    codeLine << agui::label("Invite code") << *this.codeText << agui::pusher << *this.copy;
+    this.codeRow = &codeLine;
+    this.people  = &column(4);
+    agui::HorizontalFlow& leaveRow = row(8);
+    leaveRow.style.setHorizontallyStretchable(true);
+    leaveRow << agui::pusher << agui::button("Leave", &this.window, ask(Request::Leave));
+    *this.sessionSection << *this.state << codeLine << *this.people << leaveRow;
+    this.sessionSection->setVisible(false);
+    content << *this.sessionSection;
+
+    agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.insideShallowFrameWithPadding);
+    panel << content;
+    this.window << panel;
+
+    agui::HorizontalFlow& footer = row(8);
+    footer.style.setTopPadding(8);
+    footer.style.setHorizontallyStretchable(true);
+    footer << agui::button("Back", &this.window, std::move(onBack), &theme.backButton);
+    footer << dragHandle(&theme.draggableSpace, &this.window);
+    this.window << footer;
+  }
+
+  agui::Window& root() { return this.window; }
+
+  // The setup out to the fields and the people met, for when the page opens
+  // or they change.
+  void refresh()
+  {
+    this.name->setText(this.setup.name);
+    this.relay->setText(this.setup.relay);
+    if (this.code) this.code->setText(this.setup.room);
+    if (this.port) this.port->setText(std::toString(this.setup.port));
+    if (this.address) this.address->setText(this.setup.address);
+    this.listContacts();
+  }
+
+  // The session as it is: none, being joined, or in -- and who is in it.
+  struct Status {
+    bool                          active = false;  // hosting, joined, or joining
+    std::String                   what;            // a line saying which, and where
+    std::String                   code;            // the invite code to pass on; empty if there is none
+    std::Vector<net::Participant> people;
+    u32                      self = 0;
+    bool operator==(const Status&) const = default;
+  };
+
+  // Cheap when nothing changed: called every frame while the page is up.
+  void show(const Status& status)
+  {
+    const bool listChanged = this.listContacts();
+    if (this.everShown && !listChanged && status == this.shown) return;
+    this.everShown = true;
+    if (status.code != this.shown.code) this.copy->setText(std::String("Copy code"));
+    this.shown = status;
+
+    if (this.contactSection) this.contactSection->setVisible(!status.active && !this.setup.contacts.empty());
+    for (agui::Frame* section : this.sections) section->setVisible(!status.active);
+    this.sessionSection->setVisible(status.active);
+    this.state->setText(status.what);
+    this.codeRow->setVisible(!status.code.empty());
+    this.codeText->setText(status.code);
+
+    this.people->clear();
+    for (const net::Participant& p : status.people) {
+      agui::HorizontalFlow& line = row(8);
+      line << make<Swatch>(ParticipantColour(p.colour)) << agui::label(p.id == status.self ? p.name + "  (you)" : p.name);
+      *this.people << line;
+    }
+  }
+
+private:
+  // Lists the people met, if they changed since; true if they did.
+  bool listContacts()
+  {
+    if (!this.contactList) return false;
+    std::Vector<std::String> names;
+    for (const Contact& c : this.setup.contacts) names.push_back(c.name);
+    if (names == this.listed) return false;
+    this.listed = names;
+
+    this.contactList->clear();
+    for (usize i = 0; i < names.size(); ++i) {
+      agui::HorizontalFlow& line = row(8);
+      line.style.setHorizontallyStretchable(true);
+      agui::Label& who = agui::label(names[i]);
+      who.setToolTip("On " + this.setup.contacts[i].relay);
+      line << who << agui::pusher
+           << agui::button("Connect", &this.window, [&this, i] { this.onRequest(Request::Connect, i); })
+           << agui::button("Forget", &this.window, [&this, i] { this.onRequest(Request::Forget, i); });
+      *this.contactList << line;
+    }
+    return true;
+  }
+
+  Theme&       theme;
+  OnlineSetup& setup;
+  agui::Window window;
+
+  std::Function<void(Request, usize)> onRequest;
+
+  agui::TextField*    name    = nullptr;
+  agui::TextField*    code    = nullptr;
+  agui::TextField*    relay   = nullptr;
+  agui::TextField*    port    = nullptr;
+  agui::TextField*    address = nullptr;
+  agui::Frame*        contactSection = nullptr;
+  agui::VerticalFlow* contactList    = nullptr;
+  std::Vector<agui::Frame*> sections;  // shown when not in a session
+  agui::Frame*        sessionSection = nullptr;
+  agui::Label*        state    = nullptr;
+  agui::Widget*       codeRow  = nullptr;  // the invite code, and Copy
+  agui::Label*        codeText = nullptr;
+  agui::Button*       copy     = nullptr;
+  agui::VerticalFlow* people   = nullptr;
+
+  Status                   shown;
+  bool                     everShown = false;
+  std::Vector<std::String> listed;  // the contacts' names as the list shows them
+};
+}  // namespace ui
+
+private constexpr i32 FIELD_W = 260;
+private constexpr i32 NOTE_W  = 420;
+// The square of a participant's colour before their name.
+private constexpr i32 SWATCH_PX = 12;
+
+// A square of a participant's colour, before their name.
+private class Swatch : public agui::EmptyWidget {
+public:
+  Swatch(agui::Color colour)
+      : colour(colour)
+  {
+    this.setIgnoredByInteraction(true);
+    this.style.setMinimalWidth(SWATCH_PX);
+    this.style.setMaximalWidth(SWATCH_PX);
+    this.style.setMinimalHeight(SWATCH_PX);
+    this.style.setMaximalHeight(SWATCH_PX);
+  }
+
+protected:
+  void paintComponent(const agui::PaintEvent& paintEvent, const agui::Point&) override
+  {
+    paintEvent.graphics()->drawFilledRectangle(agui::Rectangle(0, 0, this.getWidth(), this.getHeight()), this.colour);
+  }
+
+private:
+  agui::Color colour;
+};
+
+private agui::TextField& Field(i32 width = FIELD_W)
+{
+  agui::TextField& field = ui::make<agui::TextField>();
+  field.style.setMinimalWidth(width);
+  field.style.setMaximalWidth(width);
+  return field;
+}

@@ -1,0 +1,550 @@
+namespace agui
+{
+  class HorizontalPolicy
+  {
+  public:
+    static ScrollBarStyle defaultStyle;
+    static i32 getCoordinate(Point point) { return point.x; }
+    static i32 getDimension(const Widget& widget) { return widget.getWidth(); }
+    static i32 getContentDimension(const Widget& widget) { return widget.getContentWidth(); }
+
+    static void setSize(Button& thumb, i32 size, i32 minimalSize)
+    {
+      const ElementImageSet* imageSet = thumb.style.getDefaultGraphicalSet();
+      if (imageSet->base.left &&
+          imageSet->base.right &&
+          imageSet->base.center &&
+          imageSet->base.tilingFlags & ElementImageSet::Layer::CENTER_TILING_HORIZONTAL)
+      {
+        i32 horizontalBorders = (imageSet->base.left->getWidth() + imageSet->base.right->getWidth()) * Gui::instance->scale;
+        size -= (size - horizontalBorders) % i32(imageSet->base.center->getWidth() * Gui::instance->scale);
+        while (size < minimalSize * Gui::instance->scale)
+          size += imageSet->base.center->getWidth() * Gui::instance->scale;
+      }
+      thumb.setSize(size, thumb.getHeight());
+    }
+
+    static void setLocation(Widget& thumb, i32 location, const Dimension holderSize)
+    {
+      thumb.setLocation(location, (holderSize.height - thumb.getHeight()) / 2);
+    }
+  };
+
+  class VerticalPolicy
+  {
+  public:
+    static ScrollBarStyle defaultStyle;
+    static i32 getCoordinate(Point p) { return p.y; }
+    static i32 getDimension(const Widget& w) { return w.getHeight(); }
+    static i32 getContentDimension(const Widget& w) { return w.getContentHeight(); }
+
+    static void setSize(Button& thumb, i32 size, i32 minimalSize)
+    {
+      const ElementImageSet* imageSet = thumb.style.getDefaultGraphicalSet();
+      if (imageSet->base.top &&
+          imageSet->base.bottom &&
+          imageSet->base.center &&
+          imageSet->base.tilingFlags & ElementImageSet::Layer::CENTER_TILING_VERTICAL)
+      {
+        i32 verticalBorders = (imageSet->base.top->getHeight() + imageSet->base.bottom->getHeight()) * Gui::instance->scale;
+        size -= (size - verticalBorders) % i32(imageSet->base.center->getHeight() * Gui::instance->scale);
+        while (size < minimalSize * Gui::instance->scale)
+          size += imageSet->base.center->getHeight() * Gui::instance->scale;
+      }
+      thumb.setSize(thumb.getWidth(), size);
+    }
+
+    static void setLocation(Widget& thumb, i32 location, const Dimension holderSize)
+    {
+      thumb.setLocation((holderSize.width - thumb.getWidth()) / 2, location);
+    }
+  };
+
+  template<typename Policy>
+  class ScrollBar : public Widget
+  {
+  protected:
+    virtual void resizeThumb(); // Resizes the thumb to fit page requirements.
+    virtual void positionThumb(); // Positions the thumb on resize.
+    i32 getAdjustedMaxThumbSize() const; // @return The maximum thumb size with constraint considerations.
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override;
+    virtual void recursivePaintShadows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame = false, bool includeThis = true) override;
+    virtual void recursivePaintChildrenInternal(bool enabled, Graphics* graphicsContext, const Point& absolutePosition) override;
+
+  public:
+    using PolicyType = Policy;
+    implicit ScrollBar(const ScrollBarStyle* parentStyle = &Policy::defaultStyle);
+    virtual Style* getStyle() override { return &this.style; }
+    virtual bool isScrollBar() const override { return true; }
+    virtual void reapplySubStyles() override;
+    virtual void onSizeChanged(Dimension originalSize) override;
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override;
+    virtual bool mouseDoubleClick(const MouseEvent& mouseEvent) override;
+    void setMouseWheelAmount(i32 amount); // Sets the amount to scroll in wheelScrollUp and wheelScrollDown.
+    i32 getMouseWheelAmount() const; // @return The amount to scroll in wheelScrollUp and wheelScrollDown.
+    /** Moves the ScrollBar by the amount set in setMouseWheelAmount and the deltaWheel parameter.
+     * DeltaWheel is NOT expected to be an absolute value. */
+    virtual void wheelScrollDown(i32 deltaWheel);
+    /** Moves the ScrollBar by the amount set in setMouseWheelAmount and
+     * the deltaWheel parameter. deltaWheel is NOT expected to be an absolute value. */
+    virtual void wheelScrollUp(i32 deltaWheel);
+    /** Moves the ScrollBar by the amount set in setMouseWheelAmount and
+     * the deltaWheel parameter. deltaWheel is NOT expected to be an absolute value. */
+    virtual void wheelScrollLeft(i32 deltaWheel);
+    /** Moves the ScrollBar by the amount set in setMouseWheelAmount and
+     * the deltaWheel parameter. deltaWheel is NOT expected to be an absolute value. */
+    virtual void wheelScrollRight(i32 deltaWheel);
+    // @return True if the thumb is at the maximum value, it should stick there when the bar is resized. Useful for chat TextBoxes
+    bool isStickingToBottom() const;
+    // Sets whether or not if the thumb is at the maximum value, it should stick there when the bar is resized. Useful for chat TextBoxes.
+    void setStickToBottom();
+    // Adjusts the scrollbar so that the largeAmount is pageSize and there are enough pages to fill the content size.
+    void setRangeFromPage(i32 pageSize, i32 contentSize);
+    void setLargeAmount(i32 amount); // Sets the large amount. This is often the size of the thumb, or the size of a page.
+    void setValue(i32 val, bool dispatchChange = false); // Sets the value of the scroll bar. Must be between min and max value.
+    void scrollToCenter();
+    void setMinValue(i32 val); // Sets the minimum value of the scroll bar. Can be negative.
+    void setMaxValue(i32 val); // Sets the maximum value of the scroll bar. Can be negative.
+    virtual bool mouseWheelDown(const MouseEvent& mouseEvent) override;
+    virtual bool mouseWheelUp(const MouseEvent& mouseEvent) override;
+    virtual bool mouseWheelLeft(const MouseEvent& mouseEvent) override;
+    virtual bool mouseWheelRight(const MouseEvent& mouseEvent) override;
+    i32 getValueFromPosition(i32 position) const; // @return The value of the scrollbar when the
+    /** @return Value from 0.0f to 1.0f indicating how far into the values the thumb is.
+     * When the thumb is at min value it returns 0.0f, if it is at max value, 1.0f. */
+    f32 getRelativeValue() const;
+    i32 getLargeAmount() const; // @return The large amount. This is often the size of the thumb, or the size of a page.
+    i32 getValue() const;
+    i32 getMinValue() const;
+    i32 getMaxValue() const;
+    i32 getMaxUsefulValue() const;
+
+    i32 getMaxThumbSize() const; // @return The maximum size of the thumb.
+    virtual bool isThumbAtStart() const; // @return True if the thumb is completely at the start.
+    virtual bool isThumbAtEnd() const; // @return True if the thumb is completely at the end.
+    i32 getMinThumbSize() const;
+    virtual void setMinThumbSize(i32 size);
+    virtual void resizeToContents() override {}
+    void onSliderMove(GenericTargetable* owner, std::Function<void(f64)> callback);
+    void onSliderMove(GenericTargetable* owner, std::Function<void()> callback);
+
+    ScrollBarStyle style;
+    bool reactToThumbDrag = true;
+
+  private:
+    i32 largeAmount = 10;
+    i32 minValue = 0;
+    i32 maxValue = 100;
+    i32 wheelSpeed = 1;
+    i32 currentValue = 0;
+
+    i32 downThumbPos = 0;
+    i32 downMousePos = 0;
+
+    i32 minThumbSize = 30;
+    bool stickToBottom = false;
+
+    Button thumb;
+  };
+
+  using HorizontalScrollBar = ScrollBar<HorizontalPolicy>;
+  using VerticalScrollBar = ScrollBar<VerticalPolicy>;
+}
+
+namespace agui
+{
+  ScrollBarStyle HorizontalPolicy::defaultStyle;
+
+  ScrollBarStyle VerticalPolicy::defaultStyle;
+
+  template<typename Policy>
+  implicit ScrollBar<Policy>::ScrollBar(const ScrollBarStyle* parentStyle)
+    : style(&this, parentStyle)
+    , thumb(this.style.getThumbButtonStyle())
+  {
+    this.thumb.setMouseLeaveState(TextButton::ClickState::CLICKED);
+    this.thumb.setFocusable(false);
+    this.thumb.onMouseDown(&this,
+      [&this](const agui::MouseEvent& mouseEvent)
+      {
+        this.downThumbPos = Policy::getCoordinate(this.thumb.getLocation());
+        this.downMousePos = Policy::getCoordinate(mouseEvent.getPosition()) + Policy::getCoordinate(this.thumb.getLocation());
+      });
+    this.thumb.onMouseDrag(&this,
+      [&this](const agui::MouseEvent& mouseEvent)
+      {
+        if (!this.reactToThumbDrag)
+          return;
+        i32 mouseChange = Policy::getCoordinate(mouseEvent.getPosition()) + Policy::getCoordinate(this.thumb.getLocation()) - this.downMousePos;
+        i32 thumbChange = this.downThumbPos + mouseChange;
+        this.setValue(this.getValueFromPosition(thumbChange));
+        this.dispatchSliderMove(this.getValue());
+      });
+    this.thumb.onMouseWheelDown(&this, [&this](const agui::MouseEvent& mouseEvent) { this.wheelScrollDown(mouseEvent.getMouseWheelChange()); });
+    this.thumb.onMouseWheelUp(&this, [&this](const agui::MouseEvent& mouseEvent) { this.wheelScrollUp(mouseEvent.getMouseWheelChange()); });
+
+    this.thumb.setKeepSize(true);
+    this.addPrivateChild(&this.thumb);
+  }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getMaxThumbSize() const { return Policy::getContentDimension(this); }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getLargeAmount() const { return this.largeAmount; }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getValue() const { return this.currentValue; }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getMinValue() const { return this.minValue; }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getMaxValue() const { return this.maxValue; }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getMaxUsefulValue() const { return this.getMaxValue() - this.getLargeAmount(); }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::positionThumb()
+  {
+    f32 value = this.getAdjustedMaxThumbSize() * this.getRelativeValue();
+
+    if (this.getValue() == this.getMaxValue() - this.getLargeAmount())
+      value = (f32)(Policy::getContentDimension(this) -
+                    Policy::getDimension(this.thumb));
+
+    if (value + Policy::getDimension(this.thumb) > Policy::getContentDimension(this))
+      value = (f32)(Policy::getContentDimension(this) -
+                    Policy::getDimension(this.thumb));
+    Policy::setLocation(this.thumb, (i32)value, this.getSize());
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::resizeThumb()
+  {
+    i32 size = this.getLargeAmount(); // the size if 1 pixel = 1 value
+    i32 maxValSupport = this.getMaxValue() - this.getMinValue();
+    // get the ratio
+    f32 change = (f32)this.getMaxThumbSize() / (f32)maxValSupport;
+
+    // make size proportional to ratio
+    size = (i32)((f32)size * change);
+
+    // make sure the thumb never gets too small
+    if (size < this.getMinThumbSize())
+      size = this.getMinThumbSize();
+
+    if (size >= this.getMaxThumbSize())
+      this.thumb.setVisibleSilent(false);
+    else
+      this.thumb.setVisibleSilent(true);
+
+    Policy::setSize(this.thumb, size, this.getMinThumbSize());
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setLargeAmount(i32 amount)
+  {
+    i32 maxVal = this.getMaxValue() - this.getMinValue();
+    if (amount > maxVal)
+      amount = maxVal;
+    if (amount < 0)
+      amount = 0;
+
+    this.largeAmount = amount;
+    this.resizeThumb();
+    this.positionThumb();
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setValue(i32 value, bool dispatchChange)
+  {
+    i32 targetValue = value;
+
+    if (targetValue <= this.getMinValue())
+      targetValue = this.getMinValue();
+    else if (targetValue >= this.getMaxValue() - this.largeAmount)
+      targetValue = this.getMaxValue() - this.largeAmount;
+
+    if (targetValue != this.currentValue)
+    {
+      this.currentValue = targetValue;
+      this.positionThumb();
+      if (dispatchChange)
+        this.dispatchSliderMove(this.getValue());
+    }
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::scrollToCenter() { this.setValue((this.getMaxValue() - this.getLargeAmount()) / 2); }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setMinValue(i32 value)
+  {
+    if (value <= this.getMaxValue())
+    {
+      this.minValue = value;
+      if (this.getValue() < this.minValue)
+        this.setValue(this.minValue);
+      this.positionThumb();
+      this.resizeThumb();
+    }
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setMaxValue(i32 value)
+  {
+    if (value >= this.getMinValue())
+    {
+      this.maxValue = value;
+      if (this.getLargeAmount() >= this.maxValue)
+        this.setLargeAmount(this.maxValue);
+      if (this.getValue() >= this.maxValue - this.largeAmount && this.maxValue - this.largeAmount > 1)
+        this.setValue(this.maxValue - this.largeAmount);
+      this.positionThumb();
+      this.resizeThumb();
+    }
+  }
+
+  template<typename Policy>
+  f32 ScrollBar<Policy>::getRelativeValue() const
+  {
+    f32 relVal = (f32)(this.getValue() - this.getMinValue());
+    f32 relMax = (f32) (this.getMaxValue() - this.getMinValue());
+
+    return relVal / relMax;
+  }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getValueFromPosition(i32 position) const
+  {
+    // what percent of the thumb size we have traveled
+    f32 retVal = ((f32)position / (f32)this.getAdjustedMaxThumbSize());
+
+    // total possible number of values
+    i32 numValues = this.getMaxValue() - this.getMinValue();
+
+    // how many values we have passed
+    retVal = retVal * numValues;
+
+    // add the minimum to get the value
+    retVal += (f32)this.getMinValue();
+
+    // bounds checking
+    if (retVal > this.getMaxValue() - this.getLargeAmount())
+      retVal = (f32)(this.getMaxValue() - this.getLargeAmount());
+    if (retVal < this.getMinValue())
+      retVal = (f32)this.getMinValue();
+
+    return (i32)retVal;
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::isThumbAtEnd() const
+  {
+    return Policy::getCoordinate(this.thumb.getLocation()) + Policy::getDimension(this.thumb) == this.getMaxThumbSize();
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::isThumbAtStart() const
+  {
+    return Policy::getCoordinate(this.thumb.getLocation()) + Policy::getDimension(this.thumb) == 0;
+  }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getMinThumbSize() const { return this.minThumbSize; }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setMinThumbSize(i32 size)
+  {
+    if (size >= 0)
+      this.minThumbSize = size;
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::reapplySubStyles() { this.thumb.style.setParent(this.style.getThumbButtonStyle()); }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::onSizeChanged(Dimension originalSize)
+  {
+    super::onSizeChanged(originalSize);
+    this.resizeThumb();
+    this.positionThumb();
+  }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getAdjustedMaxThumbSize() const
+  {
+    // the size if 1 pixel = 1 value
+    i32 size = this.getLargeAmount();
+
+    i32 maxValSupport = this.getMaxValue() - this.getMinValue();
+    // get the ratio
+    f32 change = (f32)(Policy::getDimension(this)) / (f32)maxValSupport;
+
+    // make size proportional to ratio
+    size = (i32)((f32)size * change);
+
+    i32 difference = size - Policy::getDimension(this.thumb);
+
+    return Policy::getDimension(this) + difference;
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::mouseDoubleClick(const MouseEvent& mouseEvent)
+  {
+    if (this.getParent())
+      return this.getParent()->mouseDoubleClick(mouseEvent.copyWithNewSource(&this));
+    return false;
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::mouseDown(const MouseEvent& mouseEvent)
+  {
+    // when you click, it scrolls
+    i32 mousePos = Policy::getCoordinate(mouseEvent.getPosition());
+    i32 newVal = this.getValue();
+    if (mousePos > Policy::getCoordinate(this.thumb.getLocation()))
+      newVal += this.getLargeAmount();
+    else
+      newVal -= this.getLargeAmount();
+    this.setValue(newVal, true);
+    return true;
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setRangeFromPage(i32 pageSize, i32 contentSize)
+  {
+    if (pageSize <= 0 || contentSize <= 0 || pageSize >= contentSize)
+    {
+      this.setMaxValue(1);
+      this.setLargeAmount(1);
+      return;
+    }
+
+    // should the thumb be brought to the bottom?
+    bool isAtMax = this.getValue() > contentSize - pageSize;
+    bool atBottom = this.getValue() == this.getMaxValue() - this.getLargeAmount();
+
+    this.setMaxValue(contentSize);
+    this.setLargeAmount(pageSize);
+
+    if (isAtMax || (atBottom && this.isStickingToBottom()))
+      this.setValue(this.getMaxValue() - this.getLargeAmount());
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::isStickingToBottom() const { return this.stickToBottom; }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setStickToBottom() { this.stickToBottom = true; }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition)
+  {
+    this.style.getBackgroundGraphicalSet()->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::setMouseWheelAmount(i32 amount) { this.wheelSpeed = amount; }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::wheelScrollDown(i32 deltaWheel)
+  {
+    this.setValue(this.getValue() + this.getMouseWheelAmount() - deltaWheel, true);
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::wheelScrollUp(i32 deltaWheel)
+  {
+    this.setValue(this.getValue() - this.getMouseWheelAmount() - deltaWheel, true);
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::wheelScrollLeft(i32 deltaWheel)
+  {
+    this.setValue(this.getValue() + this.getMouseWheelAmount() - deltaWheel, true);
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::wheelScrollRight(i32 deltaWheel)
+  {
+    this.setValue(this.getValue() - this.getMouseWheelAmount() - deltaWheel, true);
+  }
+
+  template<typename Policy>
+  i32 ScrollBar<Policy>::getMouseWheelAmount() const { return this.wheelSpeed; }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::mouseWheelDown(const MouseEvent& mouseEvent)
+  {
+    this.wheelScrollDown(mouseEvent.getMouseWheelChange());
+    return true;
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::mouseWheelUp(const MouseEvent& mouseEvent)
+  {
+    this.wheelScrollUp(mouseEvent.getMouseWheelChange());
+    return true;
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::mouseWheelLeft(const MouseEvent& mouseEvent)
+  {
+    this.wheelScrollLeft(mouseEvent.getMouseWheelChange());
+    return true;
+  }
+
+  template<typename Policy>
+  bool ScrollBar<Policy>::mouseWheelRight(const MouseEvent& mouseEvent)
+  {
+    this.wheelScrollRight(mouseEvent.getMouseWheelChange());
+    return true;
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::recursivePaintShadows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame, bool includeThis)
+  {
+    if (forceInFrame)
+      super::recursivePaintShadows(enabled, graphicsContext, absolutePosition, forceInFrame, includeThis);
+  }
+
+  template<typename Policy>
+  void ScrollBar<Policy>::recursivePaintChildrenInternal(bool enabled, Graphics* graphicsContext, const Point& absolutePosition)
+  {
+    if (enabled)
+      enabled = this.isEnabled();
+
+    // The custom logic of recursive paintChildren is here to force the bar shadow be on top of the background
+    graphicsContext->setOffset(absolutePosition);
+    if (graphicsContext->pushClippingRect(&this, this.getSizeRectangle()))
+    {
+      this.paint(PaintEvent(enabled, graphicsContext), absolutePosition);
+      this.paintBackgroundShadow(PaintEvent(enabled, graphicsContext), absolutePosition);
+      if (this.thumb.isVisible() && this.thumb.shouldRender())
+      {
+        graphicsContext->setOffset(absolutePosition + this.thumb.getLocation());
+        this.thumb.paint(PaintEvent(enabled, graphicsContext), absolutePosition + this.thumb.getLocation());
+        graphicsContext->setOffset(absolutePosition + this.thumb.getLocation());
+        this.thumb.paintBackgroundShadow(PaintEvent(enabled, graphicsContext), absolutePosition + this.thumb.getLocation());
+        graphicsContext->setOffset(absolutePosition);
+      }
+    }
+    graphicsContext->popClippingRect();
+  }
+
+  template<typename Policy>
+  void agui::ScrollBar<Policy>::onSliderMove(GenericTargetable* owner, std::Function<void(f64)> callback)
+  {
+    this.actionListeners.emplace_back(owner, Listener::Type::OnSliderMove);
+    this.actionListeners.back().onSliderMove = std::move(callback);
+  }
+
+  template<typename Policy>
+  void agui::ScrollBar<Policy>::onSliderMove(GenericTargetable* owner, std::Function<void()> callback)
+  {
+    return this.onSliderMove(owner, [callback = std::move(callback)](f64) { callback(); });
+  }
+}

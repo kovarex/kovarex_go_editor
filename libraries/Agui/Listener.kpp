@@ -1,0 +1,332 @@
+namespace agui
+{
+  class Listener
+  {
+  public:
+    enum class Type
+    {
+      OnGuiScaleSetup,
+      OnMouseClick,
+      OnMouseDoubleClick,
+      OnToggle,
+      OnConfirm,
+      OnItemSelect,
+      OnItemSelectConfirm,
+      OnItemDoubleClick,
+      OnTableOrderingColumnChange,
+      OnTableSelectionChange,
+      OnTableHoverChange,
+      OnTableSelectionDoubleClick,
+      OnCheck,
+      OnCheckChange,
+      OnSwitchToggle,
+      OnNumberInputValueChange,
+      OnSliderMove, // used also for scrollbar
+      OnMouseEnter,
+      OnMouseLeave,
+      OnMouseHover,
+      OnTextEdit,
+      OnFocusGain,
+      OnFocusLose,
+      OnItemDrag,
+      OnMouseDown,
+      OnMouseUp,
+      OnMouseMove,
+      OnMouseDrag,
+      OnMouseWheelDown,
+      OnMouseWheelUp,
+      OnMouseWheelLeft,
+      OnMouseWheelRight,
+      OnModalMouseDown,
+      OnModalMouseUp,
+      OnKeyDown,
+      OnKeyUp,
+      OnKeyRepeat,
+      SelectedTabChanged,
+      OnCentered,
+      OnBeforeDropdownIsShown,
+      None
+    };
+
+    Listener(GenericTargetable* owner, Type type)
+      : owner(owner)
+      , type(type)
+    {
+      this.initValue();
+    }
+
+    Listener(const Listener& other)
+      : owner(other.owner)
+      , type(other.type)
+    {
+      this.initFrom(other);
+    }
+
+    Listener(Listener&& other) noexcept
+      : owner(other.owner)
+      , type(other.type)
+    {
+      this.initFrom(std::move(other));
+    }
+
+    Listener& operator=(const Listener& other)
+    {
+      this.destroyValue();
+      this.type = other.type;
+      this.initFrom(other);
+      return this;
+    }
+
+    Listener& operator=(Listener&& other) noexcept
+    {
+      this.destroyValue();
+      this.type = other.type;
+      this.initFrom(std::move(other));
+      return this;
+    }
+
+    Listener() : type(Type::None) {}
+    ~Listener() { this.destroyValue(); }
+  private:
+    void initFrom(const Listener& other)
+    {
+      switch (this.type)
+      {
+        case Type::OnGuiScaleSetup: new (&this.onGuiScaleSetup) decltype(this.onGuiScaleSetup)(other.onGuiScaleSetup);
+        case Type::OnMouseClick: new (&this.onMouseClick) decltype(this.onMouseClick)(other.onMouseClick);
+        case Type::OnMouseDoubleClick: new (&this.onMouseDoubleClick) decltype(this.onMouseDoubleClick)(other.onMouseDoubleClick);
+        case Type::OnToggle: new (&this.onToggle) decltype(this.onToggle)(other.onToggle);
+        case Type::OnConfirm: new (&this.onConfirm) decltype(this.onConfirm)(other.onConfirm);
+        case Type::OnItemSelect: new (&this.onItemSelect) decltype(this.onItemSelect)(other.onItemSelect);
+        case Type::OnItemSelectConfirm: new (&this.onItemSelectConfirm) decltype(this.onItemSelectConfirm)(other.onItemSelectConfirm);
+        case Type::OnItemDoubleClick: new (&this.onItemDoubleClick) decltype(this.onItemDoubleClick)(other.onItemDoubleClick);
+        case Type::OnTableOrderingColumnChange: new (&this.onTableOrderingColumnChange) decltype(this.onTableOrderingColumnChange)(other.onTableOrderingColumnChange);
+        case Type::OnTableSelectionChange: new (&this.onTableSelectionChange) decltype(this.onTableSelectionChange)(other.onTableSelectionChange);
+        case Type::OnTableHoverChange: new (&this.onTableHoverChange) decltype(this.onTableHoverChange)(other.onTableHoverChange);
+        case Type::OnTableSelectionDoubleClick: new (&this.onTableSelectionDoubleClick) decltype(this.onTableSelectionDoubleClick)(other.onTableSelectionDoubleClick);
+        case Type::OnCheck: new (&this.onCheck) decltype(this.onCheck)(other.onCheck);
+        case Type::OnCheckChange: new (&this.onCheckChange) decltype(this.onCheckChange)(other.onCheckChange);
+        case Type::OnNumberInputValueChange: new (&this.onNumberInputValueChange) decltype(this.onNumberInputValueChange)(other.onNumberInputValueChange);
+        case Type::OnSwitchToggle: new (&this.onSwitchToggle) decltype(this.onSwitchToggle)(other.onSwitchToggle);
+        case Type::OnSliderMove: new (&this.onSliderMove) decltype(this.onSliderMove)(other.onSliderMove);
+        case Type::OnMouseEnter: new (&this.onMouseEnter) decltype(this.onMouseEnter)(other.onMouseEnter);
+        case Type::OnMouseLeave: new (&this.onMouseLeave) decltype(this.onMouseLeave)(other.onMouseLeave);
+        case Type::OnMouseHover: new (&this.onMouseHover) decltype(this.onMouseHover)(other.onMouseHover);
+        case Type::OnTextEdit: new (&this.onTextEdit) decltype(this.onTextEdit)(other.onTextEdit);
+        case Type::OnFocusGain: new (&this.onFocusGain) decltype(this.onFocusGain)(other.onFocusGain);
+        case Type::OnFocusLose: new (&this.onFocusLose) decltype(this.onFocusLose)(other.onFocusLose);
+        case Type::OnItemDrag: new (&this.itemDrag) decltype(this.itemDrag)(other.itemDrag);
+        case Type::OnMouseDown: new (&this.onMouseDown) decltype(this.onMouseDown)(other.onMouseDown);
+        case Type::OnMouseUp: new (&this.onMouseUp) decltype(this.onMouseUp)(other.onMouseUp);
+        case Type::OnMouseMove: new (&this.onMouseMove) decltype(this.onMouseMove)(other.onMouseMove);
+        case Type::OnMouseDrag: new (&this.onMouseDrag) decltype(this.onMouseDrag)(other.onMouseDrag);
+        case Type::OnMouseWheelDown: new (&this.onMouseWheelDown) decltype(this.onMouseWheelDown)(other.onMouseWheelDown);
+        case Type::OnMouseWheelUp: new (&this.onMouseWheelUp) decltype(this.onMouseWheelUp)(other.onMouseWheelUp);
+        case Type::OnMouseWheelLeft: new (&this.onMouseWheelLeft) decltype(this.onMouseWheelLeft)(other.onMouseWheelLeft);
+        case Type::OnMouseWheelRight: new (&this.onMouseWheelRight) decltype(this.onMouseWheelRight)(other.onMouseWheelRight);
+        case Type::OnModalMouseDown: new (&this.onModalMouseDown) decltype(this.onModalMouseDown)(other.onModalMouseDown);
+        case Type::OnModalMouseUp: new (&this.onModalMouseUp) decltype(this.onModalMouseUp)(other.onModalMouseUp);
+        case Type::OnKeyDown: new (&this.onKeyDown) decltype(this.onKeyDown)(other.onKeyDown);
+        case Type::OnKeyUp: new (&this.onKeyUp) decltype(this.onKeyUp)(other.onKeyUp);
+        case Type::OnKeyRepeat: new (&this.onKeyRepeat) decltype(this.onKeyRepeat)(other.onKeyRepeat);
+        case Type::SelectedTabChanged: new (&this.onSelectedTabChange) decltype(this.onSelectedTabChange)(other.onSelectedTabChange);
+        case Type::OnCentered: new (&this.onCenter) decltype(this.onCenter)(other.onCenter);
+        case Type::OnBeforeDropdownIsShown: new (&this.onBeforeDropdownIsShown) decltype(this.onBeforeDropdownIsShown)(other.onBeforeDropdownIsShown);
+        default:;
+      }
+    }
+
+    void initFrom(Listener&& other)
+    {
+      switch (this.type)
+      {
+        case Type::OnGuiScaleSetup: new (&this.onGuiScaleSetup) decltype(this.onGuiScaleSetup)(std::move(other.onGuiScaleSetup));
+        case Type::OnMouseClick: new (&this.onMouseClick) decltype(this.onMouseClick)(std::move(other.onMouseClick));
+        case Type::OnMouseDoubleClick: new (&this.onMouseDoubleClick) decltype(this.onMouseDoubleClick)(std::move(other.onMouseDoubleClick));
+        case Type::OnToggle: new (&this.onToggle) decltype(this.onToggle)(std::move(other.onToggle));
+        case Type::OnConfirm: new (&this.onConfirm) decltype(this.onConfirm)(std::move(other.onConfirm));
+        case Type::OnItemSelect: new (&this.onItemSelect) decltype(this.onItemSelect)(std::move(other.onItemSelect));
+        case Type::OnItemSelectConfirm: new (&this.onItemSelectConfirm) decltype(this.onItemSelectConfirm)(std::move(other.onItemSelectConfirm));
+        case Type::OnItemDoubleClick: new (&this.onItemDoubleClick) decltype(this.onItemDoubleClick)(std::move(other.onItemDoubleClick));
+        case Type::OnTableOrderingColumnChange: new (&this.onTableOrderingColumnChange) decltype(this.onTableOrderingColumnChange)(std::move(other.onTableOrderingColumnChange));
+        case Type::OnTableSelectionChange: new (&this.onTableSelectionChange) decltype(this.onTableSelectionChange)(std::move(other.onTableSelectionChange));
+        case Type::OnTableHoverChange: new (&this.onTableHoverChange) decltype(this.onTableHoverChange)(std::move(other.onTableHoverChange));
+        case Type::OnTableSelectionDoubleClick: new (&this.onTableSelectionDoubleClick) decltype(this.onTableSelectionDoubleClick)(std::move(other.onTableSelectionDoubleClick));
+        case Type::OnCheck: new (&this.onCheck) decltype(this.onCheck)(std::move(other.onCheck));
+        case Type::OnCheckChange: new (&this.onCheckChange) decltype(this.onCheckChange)(std::move(other.onCheckChange));
+        case Type::OnNumberInputValueChange: new (&this.onNumberInputValueChange) decltype(this.onNumberInputValueChange)(std::move(other.onNumberInputValueChange));
+        case Type::OnSwitchToggle: new (&this.onSwitchToggle) decltype(this.onSwitchToggle)(std::move(other.onSwitchToggle));
+        case Type::OnSliderMove: new (&this.onSliderMove) decltype(this.onSliderMove)(std::move(other.onSliderMove));
+        case Type::OnMouseEnter: new (&this.onMouseEnter) decltype(this.onMouseEnter)(std::move(other.onMouseEnter));
+        case Type::OnMouseLeave: new (&this.onMouseLeave) decltype(this.onMouseLeave)(std::move(other.onMouseLeave));
+        case Type::OnMouseHover: new (&this.onMouseHover) decltype(this.onMouseHover)(std::move(other.onMouseHover));
+        case Type::OnTextEdit: new (&this.onTextEdit) decltype(this.onTextEdit)(std::move(other.onTextEdit));
+        case Type::OnFocusGain: new (&this.onFocusGain) decltype(this.onFocusGain)(std::move(other.onFocusGain));
+        case Type::OnFocusLose: new (&this.onFocusLose) decltype(this.onFocusLose)(std::move(other.onFocusLose));
+        case Type::OnItemDrag: new (&this.itemDrag) decltype(this.itemDrag)(std::move(other.itemDrag));
+        case Type::OnMouseDown: new (&this.onMouseDown) decltype(this.onMouseDown)(std::move(other.onMouseDown));
+        case Type::OnMouseUp: new (&this.onMouseUp) decltype(this.onMouseUp)(std::move(other.onMouseUp));
+        case Type::OnMouseMove: new (&this.onMouseMove) decltype(this.onMouseMove)(std::move(other.onMouseMove));
+        case Type::OnMouseDrag: new (&this.onMouseDrag) decltype(this.onMouseDrag)(std::move(other.onMouseDrag));
+        case Type::OnMouseWheelDown: new (&this.onMouseWheelDown) decltype(this.onMouseWheelDown)(std::move(other.onMouseWheelDown));
+        case Type::OnMouseWheelUp: new (&this.onMouseWheelUp) decltype(this.onMouseWheelUp)(std::move(other.onMouseWheelUp));
+        case Type::OnMouseWheelLeft: new (&this.onMouseWheelLeft) decltype(this.onMouseWheelLeft)(std::move(other.onMouseWheelLeft));
+        case Type::OnMouseWheelRight: new (&this.onMouseWheelRight) decltype(this.onMouseWheelRight)(std::move(other.onMouseWheelRight));
+        case Type::OnModalMouseDown: new (&this.onModalMouseDown) decltype(this.onModalMouseDown)(std::move(other.onModalMouseDown));
+        case Type::OnModalMouseUp: new (&this.onModalMouseUp) decltype(this.onModalMouseUp)(std::move(other.onModalMouseUp));
+        case Type::OnKeyDown: new (&this.onKeyDown) decltype(this.onKeyDown)(std::move(other.onKeyDown));
+        case Type::OnKeyUp: new (&this.onKeyUp) decltype(this.onKeyUp)(std::move(other.onKeyUp));
+        case Type::OnKeyRepeat: new (&this.onKeyRepeat) decltype(this.onKeyRepeat)(std::move(other.onKeyRepeat));
+        case Type::SelectedTabChanged: new (&this.onSelectedTabChange) decltype(this.onSelectedTabChange)(std::move(other.onSelectedTabChange));
+        case Type::OnCentered: new (&this.onCenter) decltype(this.onCenter)(std::move(other.onCenter));
+        case Type::OnBeforeDropdownIsShown: new (&this.onBeforeDropdownIsShown) decltype(this.onBeforeDropdownIsShown)(std::move(other.onBeforeDropdownIsShown));
+        default:;
+      }
+    }
+
+    void initValue()
+    {
+      switch (this.type)
+      {
+        case Type::OnGuiScaleSetup: new (&this.onGuiScaleSetup) decltype(this.onGuiScaleSetup);
+        case Type::OnMouseClick: new (&this.onMouseClick) decltype(this.onMouseClick);
+        case Type::OnMouseDoubleClick: new (&this.onMouseDoubleClick) decltype(this.onMouseDoubleClick);
+        case Type::OnToggle: new (&this.onToggle) decltype(this.onToggle);
+        case Type::OnConfirm: new (&this.onConfirm) decltype(this.onConfirm);
+        case Type::OnItemSelect: new (&this.onItemSelect) decltype(this.onItemSelect);
+        case Type::OnItemSelectConfirm: new (&this.onItemSelectConfirm) decltype(this.onItemSelectConfirm);
+        case Type::OnItemDoubleClick: new (&this.onItemDoubleClick) decltype(this.onItemDoubleClick);
+        case Type::OnTableOrderingColumnChange: new (&this.onTableOrderingColumnChange) decltype(this.onTableOrderingColumnChange);
+        case Type::OnTableSelectionChange: new (&this.onTableSelectionChange) decltype(this.onTableSelectionChange);
+        case Type::OnTableHoverChange: new (&this.onTableHoverChange) decltype(this.onTableHoverChange);
+        case Type::OnTableSelectionDoubleClick: new (&this.onTableSelectionDoubleClick) decltype(this.onTableSelectionDoubleClick);
+        case Type::OnCheck: new (&this.onCheck) decltype(this.onCheck);
+        case Type::OnCheckChange: new (&this.onCheckChange) decltype(this.onCheckChange);
+        case Type::OnNumberInputValueChange: new (&this.onNumberInputValueChange) decltype(this.onNumberInputValueChange);
+        case Type::OnSwitchToggle: new (&this.onSwitchToggle) decltype(this.onSwitchToggle);
+        case Type::OnSliderMove: new (&this.onSliderMove) decltype(this.onSliderMove);
+        case Type::OnMouseEnter: new (&this.onMouseEnter) decltype(this.onMouseEnter);
+        case Type::OnMouseLeave: new (&this.onMouseLeave) decltype(this.onMouseLeave);
+        case Type::OnMouseHover: new (&this.onMouseHover) decltype(this.onMouseHover);
+        case Type::OnTextEdit: new (&this.onTextEdit) decltype(this.onTextEdit);
+        case Type::OnFocusGain: new (&this.onFocusGain) decltype(this.onFocusGain);
+        case Type::OnFocusLose: new (&this.onFocusLose) decltype(this.onFocusLose);
+        case Type::OnItemDrag: new (&this.itemDrag) decltype(this.itemDrag);
+        case Type::OnMouseDown: new (&this.onMouseDown) decltype(this.onMouseDown);
+        case Type::OnMouseUp: new (&this.onMouseUp) decltype(this.onMouseUp);
+        case Type::OnMouseMove: new (&this.onMouseMove) decltype(this.onMouseMove);
+        case Type::OnMouseDrag: new (&this.onMouseDrag) decltype(this.onMouseDrag);
+        case Type::OnMouseWheelDown: new (&this.onMouseWheelDown) decltype(this.onMouseWheelDown);
+        case Type::OnMouseWheelUp: new (&this.onMouseWheelUp) decltype(this.onMouseWheelUp);
+        case Type::OnMouseWheelLeft: new (&this.onMouseWheelLeft) decltype(this.onMouseWheelLeft);
+        case Type::OnMouseWheelRight: new (&this.onMouseWheelRight) decltype(this.onMouseWheelRight);
+        case Type::OnModalMouseDown: new (&this.onModalMouseDown) decltype(this.onModalMouseDown);
+        case Type::OnModalMouseUp: new (&this.onModalMouseUp) decltype(this.onModalMouseUp);
+        case Type::OnKeyDown: new (&this.onKeyDown) decltype(this.onKeyDown);
+        case Type::OnKeyUp: new (&this.onKeyUp) decltype(this.onKeyUp);
+        case Type::OnKeyRepeat: new (&this.onKeyRepeat) decltype(this.onKeyRepeat);
+        case Type::SelectedTabChanged: new (&this.onSelectedTabChange) decltype(this.onSelectedTabChange);
+        case Type::OnCentered: new (&this.onCenter) decltype(this.onCenter);
+        case Type::OnBeforeDropdownIsShown: new (&this.onBeforeDropdownIsShown) decltype(this.onBeforeDropdownIsShown);
+        default:;
+      }
+    }
+
+    void destroyValue()
+    {
+      switch (this.type)
+      {
+        case Type::OnGuiScaleSetup: Util::call_destructor(this.onGuiScaleSetup);
+        case Type::OnMouseClick: Util::call_destructor(this.onMouseClick);
+        case Type::OnMouseDoubleClick: Util::call_destructor(this.onMouseDoubleClick);
+        case Type::OnToggle: Util::call_destructor(this.onToggle);
+        case Type::OnConfirm: Util::call_destructor(this.onConfirm);
+        case Type::OnItemSelect: Util::call_destructor(this.onItemSelect);
+        case Type::OnItemSelectConfirm: Util::call_destructor(this.onItemSelectConfirm);
+        case Type::OnItemDoubleClick: Util::call_destructor(this.onItemDoubleClick);
+        case Type::OnTableOrderingColumnChange: Util::call_destructor(this.onTableOrderingColumnChange);
+        case Type::OnTableSelectionChange: Util::call_destructor(this.onTableSelectionChange);
+        case Type::OnTableHoverChange: Util::call_destructor(this.onTableHoverChange);
+        case Type::OnTableSelectionDoubleClick: Util::call_destructor(this.onTableSelectionDoubleClick);
+        case Type::OnCheck: Util::call_destructor(this.onCheck);
+        case Type::OnCheckChange: Util::call_destructor(this.onCheckChange);
+        case Type::OnNumberInputValueChange: Util::call_destructor(this.onNumberInputValueChange);
+        case Type::OnSwitchToggle: Util::call_destructor(this.onSwitchToggle);
+        case Type::OnSliderMove: Util::call_destructor(this.onSliderMove);
+        case Type::OnMouseEnter: Util::call_destructor(this.onMouseEnter);
+        case Type::OnMouseLeave: Util::call_destructor(this.onMouseLeave);
+        case Type::OnMouseHover: Util::call_destructor(this.onMouseHover);
+        case Type::OnTextEdit: Util::call_destructor(this.onTextEdit);
+        case Type::OnFocusGain: Util::call_destructor(this.onFocusGain);
+        case Type::OnFocusLose: Util::call_destructor(this.onFocusLose);
+        case Type::OnItemDrag: Util::call_destructor(this.itemDrag);
+        case Type::OnMouseDown: Util::call_destructor(this.onMouseDown);
+        case Type::OnMouseUp: Util::call_destructor(this.onMouseUp);
+        case Type::OnMouseMove: Util::call_destructor(this.onMouseMove);
+        case Type::OnMouseDrag: Util::call_destructor(this.onMouseDrag);
+        case Type::OnMouseWheelDown: Util::call_destructor(this.onMouseWheelDown);
+        case Type::OnMouseWheelUp: Util::call_destructor(this.onMouseWheelUp);
+        case Type::OnMouseWheelLeft: Util::call_destructor(this.onMouseWheelLeft);
+        case Type::OnMouseWheelRight: Util::call_destructor(this.onMouseWheelRight);
+        case Type::OnModalMouseDown: Util::call_destructor(this.onModalMouseDown);
+        case Type::OnModalMouseUp: Util::call_destructor(this.onModalMouseUp);
+        case Type::OnKeyDown: Util::call_destructor(this.onKeyDown);
+        case Type::OnKeyUp: Util::call_destructor(this.onKeyUp);
+        case Type::OnKeyRepeat: Util::call_destructor(this.onKeyRepeat);
+        case Type::SelectedTabChanged: Util::call_destructor(this.onSelectedTabChange);
+        case Type::OnCentered: Util::call_destructor(this.onCenter);
+        case Type::OnBeforeDropdownIsShown: Util::call_destructor(this.onBeforeDropdownIsShown);
+        default:;
+      }
+    }
+
+  public:
+
+    GenericTargeter<GenericTargetable> owner;
+    Type type;
+
+    union
+    {
+      std::Function<void()> onGuiScaleSetup;
+      std::Function<void(const MouseEvent&)> onMouseClick;
+      std::Function<void(const MouseEvent&)> onMouseDoubleClick;
+      std::Function<void(bool leftClick)> onToggle;
+      std::Function<void(const KeyEvent&)> onConfirm;
+      std::Function<void(i32 index, bool leftClick)> onItemSelect;
+      std::Function<void(i32 index)> onItemSelectConfirm;
+      std::Function<void(i32 index)> onItemDoubleClick;
+      std::Function<void(TableIndex columnIndex, bool ascending)> onTableOrderingColumnChange;
+      std::Function<void(TableIndex newIndex, TableIndex oldIndex, i32 columnIndex)> onTableSelectionChange;
+      std::Function<void(TableIndex newIndex, TableIndex oldIndex)> onTableHoverChange;
+      std::Function<void(TableIndex index)> onTableSelectionDoubleClick;
+      std::Function<void()> onCheck;
+      std::Function<void(bool)> onCheckChange;
+      std::Function<void()> onSwitchToggle;
+      std::Function<void()> onNumberInputValueChange;
+      std::Function<void(f64)> onSliderMove; // used also for scrollbar
+      std::Function<void(const MouseEvent&)> onMouseEnter;
+      std::Function<void(const MouseEvent&)> onMouseLeave;
+      std::Function<void(const MouseEvent&)> onMouseHover;
+      std::Function<void()> onTextEdit;
+      std::Function<void()> onFocusGain;
+      std::Function<void()> onFocusLose;
+      std::Function<void(i32 fromIndex, i32 toIndex)> itemDrag;
+      std::Function<void(const MouseEvent&)> onMouseDown;
+      std::Function<void(const MouseEvent&)> onMouseUp;
+      std::Function<void(const MouseEvent&)> onMouseMove;
+      std::Function<void(const MouseEvent&)> onMouseDrag;
+      std::Function<void(const MouseEvent&)> onMouseWheelDown;
+      std::Function<void(const MouseEvent&)> onMouseWheelUp;
+      std::Function<void(const MouseEvent&)> onMouseWheelLeft;
+      std::Function<void(const MouseEvent&)> onMouseWheelRight;
+      std::Function<void(const MouseEvent&)> onModalMouseDown;
+      std::Function<void(const MouseEvent&)> onModalMouseUp;
+      std::Function<void(const KeyEvent&)> onKeyDown;
+      std::Function<void(const KeyEvent&)> onKeyUp;
+      std::Function<void(const KeyEvent&)> onKeyRepeat;
+      std::Function<void()> onSelectedTabChange;
+      std::Function<void()> onCenter;
+      std::Function<bool()> onBeforeDropdownIsShown;
+    };
+  };
+}

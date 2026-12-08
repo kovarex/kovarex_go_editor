@@ -1,0 +1,972 @@
+// raylib backend for Agui: the Graphics / Font / Image / Input implementations
+// the library needs to draw and receive events.
+//
+// raylib and Agui both define Color, Rectangle, Font and Image (raylib in the
+// global namespace, Agui in agui::), so nothing here says `using namespace`.
+
+namespace agui_raylib {
+// A region of a raylib texture. Several images can share one texture (a 9-slice
+// is nine of these over a single sheet); only the owner unloads it.
+//
+// `scale` is how big one texel is on screen: a sheet drawn at double resolution
+// uses 0.5, and Agui then sees the image at half its pixel size. `tint` is
+// multiplied into every draw -- it is how a white glow sprite becomes an
+// orange glow or a faint shadow.
+class RaylibImage : public agui::Image {
+public:
+  RaylibImage(std::SharedPtr<Texture2D> texture, ::Rectangle region, f32 scale = 1.0f,
+              agui::Color tint = agui::Color(1, 1, 1, 1))
+      : tex(std::move(texture)), src(region), scale(scale), tintColor(tint)
+  {
+  }
+
+  RaylibImage(std::SharedPtr<Texture2D> texture);
+
+  const Texture2D& texture() const { return *this.tex; }
+  const ::Rectangle& region() const { return this.src; }
+  const agui::Color& tint() const { return this.tintColor; }
+
+  // The texture region under a sub-rectangle given in screen pixels, which
+  // is how Agui addresses parts of an image.
+  ::Rectangle texels(f32 x, f32 y, f32 w, f32 h) const
+  {
+    return { this.src.x + x / this.scale, this.src.y + y / this.scale, w / this.scale, h / this.scale };
+  }
+
+  void logic(f64) override {}
+
+  // Rounded, and never below one pixel, so a 1-texel stretch piece of a
+  // half-scale sheet still counts as something to draw.
+  i32  getWidth() const override
+  {
+    return this.src.width > 0 ? std::max(1, i32(std::lround(this.src.width * this.scale))) : 0;
+  }
+
+  i32  getHeight() const override
+  {
+    return this.src.height > 0 ? std::max(1, i32(std::lround(this.src.height * this.scale))) : 0;
+  }
+
+  bool isAutoFreeing() const override { return false; }
+  void free() override { this.tex.reset(); }
+
+  bool operator==(const agui::Image& other) const override
+  {
+    const auto* o = dynamic_cast<const RaylibImage*>(&other);
+    return o && o->tex == this.tex && o->src.x == this.src.x && o->src.y == this.src.y
+        && o->src.width == this.src.width && o->src.height == this.src.height && o->scale == this.scale
+        && o->tintColor == this.tintColor;
+  }
+
+private:
+  std::SharedPtr<Texture2D> tex;
+  ::Rectangle src;
+  f32       scale;
+  agui::Color tintColor;
+};
+
+// Uploads a raylib Image as a texture that is unloaded once the last
+// RaylibImage using it goes away.
+
+// Either loads its own font (an empty file name means raylib's built-in one,
+// otherwise a TTF/OTF rasterised at `height` px), or borrows one that someone
+// else loaded and will unload.
+class RaylibFont : public agui::Font {
+public:
+  RaylibFont() = default;
+  RaylibFont(const std::String& fileName, i32 height) { this.reload(fileName, height, 0, 0.0f, agui::Color()); }
+
+  RaylibFont(const ::Font& borrowed, i32 height, f32 spacing)
+      : font(borrowed), height(height), spacingPx(spacing)
+  {
+  }
+
+  ~RaylibFont() override { this.free(); }
+  const ::Font& raylibFont() const { return this.font; }
+  f32 size() const { return f32(this.height); }
+  f32 spacing() const { return this.spacingPx; }
+
+  ::Vector2 measure(std::StringView text, f64 scale = 1.0) const
+  {
+    if (text.empty() || this.font.texture.id == 0) return { 0, f32(this.height * scale) };
+    const std::String s(text);  // raylib wants a terminated string
+    return MeasureTextEx(this.font, s.c_str(), f32(this.height * scale), f32(this.spacingPx * scale));
+  }
+
+  // Swaps a borrowed font's glyphs for the same face rasterised at another
+  // size. Under a scaled view, text `height` tall covers height * scale screen
+  // pixels, and glyphs rasterised for that many are drawn sharp rather than
+  // stretched. Measurements are unchanged: raylib measures at `height`
+  // whatever size the glyphs were made at.
+  void setRaster(const ::Font& raster)
+  {
+    if (!this.ownsFont) this.font = raster;
+  }
+
+  void free() override
+  {
+    if (this.ownsFont && IsWindowReady()) UnloadFont(this.font);
+    this.ownsFont = false;
+    this.font = ::Font{};
+  }
+
+  i32   getLineHeight() const override { return this.height; }
+  f32 getAscent() const override { return f32(this.height) * 0.8f; }
+
+  i32   getTextWidth(std::StringView text, agui::RichTextSetting setting, f64 scale = 1) const override
+  {
+    if (setting == agui::RichTextSetting::Disabled || !HasTags(text)) return i32(std::ceil(this.measure(text, scale).x));
+    // Wrapping measures ever longer prefixes of a line, and one that stops
+    // halfway through a tag mustn't count what there is of it as text: that
+    // would make the prefix wider than the whole line.
+    if (const usize open = text.rfind('['); open != std::StringView::npos && text.find(']', open) == std::StringView::npos) {
+      const std::StringView partial = text.substr(open);
+      for (std::StringView tag : { "[font=", "[color=", "[/font]", "[/color]" }) {
+        if (tag.starts_with(partial) || partial.starts_with(tag)) {
+          text = text.substr(0, open);
+          break;
+        }
+      }
+    }
+    f32 width = 0;
+    ForEachRun(text, &this, [&](std::StringView piece, const RaylibFont* font, const std::Optional<agui::Color>&) {
+      width += font->measure(piece, scale).x;
+    });
+    return i32(std::ceil(width));
+  }
+
+  usize getWrapIndex(std::StringView text, i32 width, f64 scale = 1) const override
+  {
+    // The longest prefix (in bytes, on a codepoint boundary) that fits in `width`.
+    usize fits = 0;
+    usize i    = 0;
+    while (i < text.size()) {
+      i32 bytes = 1;
+      GetCodepoint(text.data() + i, &bytes);
+      const usize next = i + usize(std::max(bytes, 1));
+      if (this.getTextWidth(text.substr(0, next), agui::RichTextSetting::Disabled, scale) > width) break;
+      fits = i = next;
+    }
+    return fits;
+  }
+
+  // Agui's takes every line to end in a line break, and a click past the end
+  // of a text field's one line to be before its last character.
+  i32 getStringIndexFromPosition(std::StringView text, i32 x, agui::RichTextSetting setting) const override
+  {
+    // The character boundary nearest to `x`.
+    const i32 length = i32(agui::UTF8::length(text));
+    i32       last   = 0;
+    for (i32 i = 0; i <= length; ++i) {
+      const i32 width = this.getTextWidth(agui::UTF8::subStr(text, 0, i), setting);
+      if (width >= x) return (i == 0 || (last + width) / 2 < x) ? i : i - 1;
+      last = width;
+    }
+    // Past the end: after the last character, but not after a line break.
+    return !text.empty() && text.back() == '\n' ? length - 1 : length;
+  }
+
+  i32   getSubstringWidth(std::StringView text, const agui::RichTextData&,
+                          agui::RichTextSetting setting = agui::RichTextSetting::Enabled,
+                          f64 scale = 1) const override { return this.getTextWidth(text, setting, scale); }
+
+  void reload(const std::String& fileName, i32 newHeight, i32, f32,
+              const agui::Color&) override
+  {
+    this.free();
+    this.path = fileName;
+    this.height = std::max(1, newHeight);
+    if (fileName.empty()) {
+      this.font = GetFontDefault();
+      // Matches DrawText(), so Agui text sits comfortably next to the HUD.
+      this.spacingPx = f32(this.height) / 10.0f;
+    } else {
+      this.font = LoadFontEx(fileName.c_str(), this.height, nullptr, 0);
+      this.ownsFont = true;
+      this.spacingPx = 0.0f;
+      SetTextureFilter(this.font.texture, TEXTURE_FILTER_BILINEAR);
+    }
+  }
+
+  const std::String& getPath() const override { return this.path; }
+
+  agui::RichTextHandler* getRichTextHandler() const override
+  {
+    static RichTextHandler handler;
+    return &handler;
+  }
+
+private:
+  ::Font      font{};
+  bool        ownsFont  = false;
+  i32         height    = 10;
+  f32       spacingPx = 1.0f;
+  std::String path;
+};
+
+// Rich text, the part of Factorio's that the editor uses: where a widget's
+// RichTextSetting isn't Disabled, text in [font=name]...[/font] is drawn in
+// the font registered under that name, and text in [color=r,g,b]...[/color]
+// (0-255, or #rrggbb) in that colour. Tags nest; anything else in brackets
+// is just text. The names are style.lua's: "default", "default-semibold"...
+
+class RaylibFontLoader : public agui::FontLoader {
+public:
+  agui::Font* loadFont(const std::String& fileName, i32 height, i32,
+                       f32, const agui::Color&) override { return new RaylibFont(fileName, height); }
+  agui::Font* loadEmptyFont() override { return new RaylibFont(); }
+};
+
+// The GUI can be drawn scaled: Agui lays out on a display `viewScale` times
+// smaller than the window, and whoever calls render() scales the drawing back
+// up (GuiLayer does, with rlgl's matrix). Everything handed to Agui here --
+// the display size, and the mouse in RaylibInput -- is in those GUI units;
+// only the scissor, which the matrix doesn't reach, is converted back.
+class RaylibGraphics : public agui::Graphics {
+protected:
+  void setClippingRectangle(const agui::Rectangle& rect, bool force) override
+  {
+    (force ? this.forcedClip : this.appliedClip) = rect;
+    this.applyScissor();
+  }
+
+public:
+  void  setViewScale(f32 value) { this.viewScale = value; }
+  f32 getViewScale() const { return this.viewScale; }
+  void _beginPaint() override {}
+
+  void _endPaint() override
+  {
+    if (this.scissoring) EndScissorMode();
+    this.scissoring = false;
+  }
+
+  agui::Dimension getDisplaySize() const override
+  {
+    return agui::Dimension(i32(f32(GetScreenWidth()) / this.viewScale), i32(f32(GetScreenHeight()) / this.viewScale));
+  }
+
+  agui::Rectangle getClippingRectangle() override { return this.clip; }
+
+  void drawImage(const agui::Image* bmp, const agui::Point& position,
+                 const agui::Point& regionStart, const agui::Dimension& regionSize,
+                 const f32& opacity = 1.0f) override
+  {
+    this.drawTintedImage(bmp, position, regionStart, regionSize, agui::Color(1, 1, 1, 1), opacity);
+  }
+
+  void drawTintedImage(const agui::Image* bmp, const agui::Point& position,
+                       const agui::Point& regionStart, const agui::Dimension& regionSize,
+                       const agui::Color& t, const f32& opacity = 1.0f) override
+  {
+    if (!bmp) return;
+    const ::Rectangle src = static_cast<const RaylibImage*>(bmp)->texels(
+        f32(regionStart.x), f32(regionStart.y), f32(regionSize.width), f32(regionSize.height));
+    this.blit(bmp, src, ::Rectangle{ f32(position.x), f32(position.y), f32(regionSize.width), f32(regionSize.height) },
+         t, opacity);
+  }
+
+  void drawImage(const agui::Image* bmp, const agui::Point& position,
+                 const f32& opacity = 1.0f,
+                 agui::InvertColors invert = agui::InvertColors::False) override
+  {
+    if (!bmp) return;
+    this.drawScaledImage(bmp, position, bmp->getDimension(), opacity, invert);
+  }
+
+  void drawScaledImage(const agui::Image* bmp, const agui::Point& position,
+                       const agui::Dimension& scale, const f32& opacity = 1.0f,
+                       agui::InvertColors invert = agui::InvertColors::False) override
+  {
+    this.drawScaledTintedImage(bmp, position, scale, agui::Color(1, 1, 1, 1), opacity, invert);
+  }
+
+  void drawScaledImageRegion(const agui::Image* bmp, const agui::Point& position,
+                             const agui::Dimension& scale, const agui::Rectangle& imageRegion,
+                             const f32& opacity = 1.0f,
+                             agui::InvertColors invert = agui::InvertColors::False) override
+  {
+    if (!bmp) return;
+    const ::Rectangle src = static_cast<const RaylibImage*>(bmp)->texels(
+        f32(imageRegion.x), f32(imageRegion.y), f32(imageRegion.width), f32(imageRegion.height));
+    this.blit(bmp, src, ::Rectangle{ f32(position.x), f32(position.y), f32(scale.width), f32(scale.height) },
+         agui::Color(1, 1, 1, 1), opacity, 0.0f, ::Vector2{ 0, 0 }, invert);
+  }
+
+  void drawScaledTintedImage(const agui::Image* bmp, const agui::Point& position,
+                             const agui::Dimension& scale, const agui::Color& t,
+                             const f32& opacity = 1.0f,
+                             agui::InvertColors invert = agui::InvertColors::False) override
+  {
+    if (!bmp) return;
+    this.blit(bmp, static_cast<const RaylibImage*>(bmp)->region(),
+         ::Rectangle{ f32(position.x), f32(position.y), f32(scale.width), f32(scale.height) }, t,
+         opacity, 0.0f, ::Vector2{ 0, 0 }, invert);
+  }
+
+  void drawScaledRotatedTintedImage(const agui::Image* bmp, f64 centerX, f64 centerY,
+                                    const f32 orientation, const agui::Point& regionStart,
+                                    const agui::Dimension& regionScale,
+                                    const agui::Dimension& scale, const agui::Color& t,
+                                    const f32& opacity = 1.0f) override
+  {
+    if (!bmp) return;
+    const ::Rectangle src = static_cast<const RaylibImage*>(bmp)->texels(
+        f32(regionStart.x), f32(regionStart.y), f32(regionScale.width), f32(regionScale.height));
+    const ::Rectangle dst{ f32(centerX), f32(centerY), f32(scale.width), f32(scale.height) };
+    // Agui orientations are fractions of a full turn.
+    this.blit(bmp, src, dst, t, opacity, orientation * 360.0f,
+         ::Vector2{ f32(scale.width) * 0.5f, f32(scale.height) * 0.5f });
+  }
+
+  void drawText(const agui::Point& position, const std::String& text, const agui::Color& color,
+                const agui::Font* font, agui::RichTextSetting setting,
+                agui::HorizontalAlign align = agui::HorizontalAlign::Left,
+                const agui::TextHighlightErrorColors& =
+                    agui::TextHighlightErrorColors::defaults(),
+                agui::HighlightedText = agui::HighlightedText::False, f32 scale = 1.0f,
+                agui::VerticalAlign verticalAlign = agui::VerticalAlign::Top,
+                f32 orientation = 0.0f) override
+  {
+    const auto* f = static_cast<const RaylibFont*>(font);
+    if (!f || text.empty()) return;
+    const bool rich = setting != agui::RichTextSetting::Disabled && HasTags(text);
+
+    const ::Vector2 size = rich ? ::Vector2{ f32(f->getTextWidth(text, setting, scale)), f->size() * scale }
+                                : f->measure(text, scale);
+    f32 x = f32(position.x + this.getOffset().x);
+    f32 y = f32(position.y + this.getOffset().y);
+    if (align == agui::HorizontalAlign::Center)     x -= size.x * 0.5f;
+    else if (align == agui::HorizontalAlign::Right) x -= size.x;
+    if (verticalAlign == agui::VerticalAlign::Center)      y -= size.y * 0.5f;
+    else if (verticalAlign == agui::VerticalAlign::Bottom) y -= size.y;
+
+    // Onto whole screen pixels, not whole GUI units: at 125% the one isn't the
+    // other, and glyphs that start between pixels come out soft.
+    const auto snap = [&this](f32 v) { return std::round(v * this.viewScale) / this.viewScale; };
+    if (rich) {
+      // One stretch after another, each in its own font and colour.
+      ForEachRun(text, f, [&](std::StringView piece, const RaylibFont* runFont, const std::Optional<agui::Color>& runColor) {
+        // A tag's colour, but the widget's transparency (a disabled one's, say).
+        const agui::Color c = runColor ? agui::Color(runColor->getR(), runColor->getG(), runColor->getB(), color.getA()) : color;
+        const std::String s(piece);
+        DrawTextPro(runFont->raylibFont(), s.c_str(), Vector2{ snap(x), snap(y) }, Vector2{ 0, 0 }, 0.0f, runFont->size() * scale,
+                    runFont->spacing() * scale, ToRaylib(Multiply(c, this.tint)));
+        x += runFont->measure(piece, scale).x;
+      });
+      return;
+    }
+    DrawTextPro(f->raylibFont(), text.c_str(), Vector2{ snap(x), snap(y) }, Vector2{ 0, 0 },
+                orientation * 360.0f, f->size() * scale, f->spacing() * scale,
+                ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawTextLines(const agui::Point& position, std::StringView text,
+                     const agui::Color& color, const agui::Font* font,
+                     agui::RichTextSetting setting = agui::RichTextSetting::Enabled,
+                     agui::HorizontalAlign align = agui::HorizontalAlign::Left) override
+  {
+    if (!font) return;
+    agui::Point p = position;
+    usize start = 0;
+    while (start <= text.size()) {
+      const usize end = std::min(text.find('\n', start), text.size());
+      this.drawText(p, std::String(text.substr(start, end - start)), color, font, setting, align);
+      p.y += font->getLineHeight();
+      start = end + 1;
+    }
+  }
+
+  // Rich text's wrapped lines, each started with the tags still open from
+  // the one before.
+  void drawTextLines(const agui::ResizableText& text, std::Vector<std::Pair<usize, agui::Point>>& linePositions,
+                     const agui::Font* font, const agui::Color& color,
+                     const agui::TextHighlightErrorColors& highlightColors) override
+  {
+    const std::Vector<std::StringView>& lines = text.lines();
+    std::Vector<std::String> open;
+    usize tracked = 0;  // the lines whose tags are in `open`
+    for (const auto& [index, position] : linePositions) {
+      for (; tracked < index; ++tracked) TrackOpenTags(lines[tracked], open);
+      std::String line;
+      for (const std::String& tag : open) line << tag;
+      line << lines[index];
+      this.drawText(position, line, color, font, text.getRichTextSetting(), agui::HorizontalAlign::Left, highlightColors);
+    }
+  }
+
+  using agui::Graphics::drawTextLines;
+
+  void drawRectangle(const agui::Rectangle& rect, const agui::Color& color, i32 width = 1) override
+  {
+    const agui::Point o = this.getOffset();
+    DrawRectangleLinesEx(Rectangle{ f32(rect.x + o.x), f32(rect.y + o.y), f32(rect.width), f32(rect.height) },
+                         f32(width), ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawFilledRectangle(const agui::Rectangle& rect, const agui::Color& color) override
+  {
+    const agui::Point o = this.getOffset();
+    DrawRectangle(rect.x + o.x, rect.y + o.y, rect.width, rect.height, ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawFilledTriangle(const agui::Point& a, const agui::Point& b, const agui::Point& c,
+                          const agui::Color& color) override
+  {
+    const agui::Point o = this.getOffset();
+    const ::Vector2 va{ f32(a.x + o.x), f32(a.y + o.y) };
+    const ::Vector2 vb{ f32(b.x + o.x), f32(b.y + o.y) };
+    const ::Vector2 vc{ f32(c.x + o.x), f32(c.y + o.y) };
+    // raylib only fills counter-clockwise triangles; the cross product tells us which way this one winds.
+    const f32 cross = (vb.x - va.x) * (vc.y - va.y) - (vb.y - va.y) * (vc.x - va.x);
+    const ::Color col = ToRaylib(Multiply(color, this.tint));
+    if (cross < 0) DrawTriangle(va, vb, vc, col);
+    else           DrawTriangle(va, vc, vb, col);
+  }
+
+  void drawCircle(const agui::Point& center, f32 radius, const agui::Color& color,
+                  f64 width = 1) override
+  {
+    const agui::Point o = this.getOffset();
+    DrawRing(Vector2{ f32(center.x + o.x), f32(center.y + o.y) }, radius - f32(width), radius, 0, 360,
+             36, ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawFilledCircle(const agui::Point& center, f32 radius, const agui::Color& color) override
+  {
+    const agui::Point o = this.getOffset();
+    DrawCircleV(Vector2{ f32(center.x + o.x), f32(center.y + o.y) }, radius, ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawFilledPieSlice(const agui::Point& center, f32 radius, f32 startTheta,
+                          f32 deltaTheta, const agui::Color& color) override
+  {
+    const agui::Point o = this.getOffset();
+    const f32 start = startTheta * RAD2DEG;
+    DrawCircleSector(Vector2{ f32(center.x + o.x), f32(center.y + o.y) }, radius, start,
+                     start + deltaTheta * RAD2DEG, 36, ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawPixel(const agui::Point& point, const agui::Color& color) override
+  {
+    const agui::Point o = this.getOffset();
+    DrawPixel(point.x + o.x, point.y + o.y, ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawLine(const agui::Point& start, const agui::Point& end, const agui::Color& color,
+                f32 thickness = 1.0) override
+  {
+    const agui::Point o = this.getOffset();
+    DrawLineEx(Vector2{ f32(start.x + o.x), f32(start.y + o.y) }, Vector2{ f32(end.x + o.x), f32(end.y + o.y) },
+               std::max(thickness, 1.0f), ToRaylib(Multiply(color, this.tint)));
+  }
+
+  void drawPolyline(const std::Vector<agui::Point>& points, const agui::Color& color,
+                    f32 width = 0) override
+  {
+    for (usize i = 1; i < points.size(); ++i) this.drawLine(points[i - 1], points[i], color, width);
+  }
+
+  void blurRectangle(const agui::Rectangle&, f32) override {}
+  void drawGradientBorderOverlay(const agui::Rectangle&) override {}
+  void setTint(const agui::Color& color) override { this.tint = color; }
+  agui::Color getTint() override { return this.tint; }
+
+private:
+  void blit(const agui::Image* bmp, ::Rectangle source, ::Rectangle dest,
+            const agui::Color& imageTint, f32 opacity, f32 rotationDeg = 0.0f,
+            ::Vector2 origin = { 0, 0 }, agui::InvertColors invert = agui::InvertColors::False)
+  {
+    const auto* img = static_cast<const RaylibImage*>(bmp);
+    if (!img || dest.width == 0 || dest.height == 0) return;
+    const agui::Point o = this.getOffset();
+    dest.x += f32(o.x);
+    dest.y += f32(o.y);
+    // Onto whole screen pixels. At 150% a whole GUI unit can be half a pixel,
+    // and a piece whose edge lands there has its first pixels sampled right on
+    // that edge -- half from whatever is next to it in the atlas, a bright seam
+    // down the side of a frame. Pieces that meet share the edge they snap to,
+    // so no gap opens between them.
+    if (rotationDeg == 0.0f) {
+      const auto snap = [&this](f32 v) { return std::round(v * this.viewScale) / this.viewScale; };
+      const f32 right  = snap(dest.x + dest.width);
+      const f32 bottom = snap(dest.y + dest.height);
+      dest.x      = snap(dest.x);
+      dest.y      = snap(dest.y);
+      dest.width  = right - dest.x;
+      dest.height = bottom - dest.y;
+      if (dest.width <= 0 || dest.height <= 0) return;
+    }
+    // Compared in screen pixels: that is where the stretching happens.
+    KeepSamplesInside(source.x, source.width, dest.width * this.viewScale);
+    KeepSamplesInside(source.y, source.height, dest.height * this.viewScale);
+    const bool inverted = invert == agui::InvertColors::True;
+    if (inverted) BeginShaderMode(InvertShader());
+    DrawTexturePro(img->texture(), source, dest, origin, rotationDeg,
+                   ToRaylib(Multiply(Multiply(imageTint, img->tint()), this.tint), opacity));
+    if (inverted) EndShaderMode();
+  }
+
+  void applyScissor()
+  {
+    if (IsFullScreen(this.forcedClip))       this.clip = this.appliedClip;
+    else if (IsFullScreen(this.appliedClip)) this.clip = this.forcedClip;
+    else {
+      const i32 l = std::max(this.forcedClip.getLeft(), this.appliedClip.getLeft());
+      const i32 t = std::max(this.forcedClip.getTop(), this.appliedClip.getTop());
+      const i32 r = std::min(this.forcedClip.getLeft() + this.forcedClip.getWidth(),
+                             this.appliedClip.getLeft() + this.appliedClip.getWidth());
+      const i32 b = std::min(this.forcedClip.getTop() + this.forcedClip.getHeight(),
+                             this.appliedClip.getTop() + this.appliedClip.getHeight());
+      this.clip = agui::Rectangle(l, t, std::max(0, r - l), std::max(0, b - t));
+    }
+
+    const agui::Rectangle& cut = this.forcedClip;
+    if (IsFullScreen(cut)) {
+      if (this.scissoring) EndScissorMode();
+      this.scissoring = false;
+      return;
+    }
+    // The clip is in GUI units and the scissor in screen pixels. Rounded
+    // outwards, so an edge between two pixels keeps the one it half covers.
+    const i32 left   = i32(std::floor(f32(cut.getLeft()) * this.viewScale));
+    const i32 top    = i32(std::floor(f32(cut.getTop()) * this.viewScale));
+    const i32 right  = i32(std::ceil(f32(cut.getLeft() + std::max(0, cut.getWidth())) * this.viewScale));
+    const i32 bottom = i32(std::ceil(f32(cut.getTop() + std::max(0, cut.getHeight())) * this.viewScale));
+    BeginScissorMode(left, top, right - left, bottom - top);
+    this.scissoring = true;
+  }
+
+  // Agui keeps two clip levels: "forced" ones (scroll panes, inset frames,
+  // drop-down lists) that bound everything drawn inside them, and ordinary
+  // per-widget ones. As in Factorio's GuiGraphics, only the forced one cuts
+  // what reaches the screen -- a widget's glow and shadow reach past it, and
+  // would be cut off by its own clip -- and the intersection is only what
+  // getClippingRectangle() says. FULL_SCREEN_RECTANGLE means "no clip".
+  agui::Rectangle forcedClip  = agui::Graphics::FULL_SCREEN_RECTANGLE;
+  agui::Rectangle appliedClip = agui::Graphics::FULL_SCREEN_RECTANGLE;
+  agui::Rectangle clip        = agui::Graphics::FULL_SCREEN_RECTANGLE;
+  bool            scissoring  = false;
+  agui::Color     tint        = agui::Color(1.0f, 1.0f, 1.0f, 1.0f);
+  f32           viewScale   = 1.0f;  // screen pixels per GUI unit
+};
+
+// Turns raylib's polled input state into Agui's queued events. Gui::logic()
+// calls pollInput() once per frame.
+class RaylibInput : public agui::Input {
+public:
+  // The mouse is reported in GUI units: see RaylibGraphics.
+  void setViewScale(f32 value) { this.viewScale = value; }
+
+  // Keys the filter says yes to are never passed on -- they were a shortcut,
+  // and belong to no widget (see ui/Shortcuts.hpp). Takes raylib KEY_*s.
+  void setKeyFilter(std::Function<bool(i32 key)> filter) { this.keyFilter = std::move(filter); }
+
+  void   pollInput() override
+  {
+    const f64    now = GetTime();
+    const Modifiers mod = CurrentModifiers();
+    const ::Vector2 m   = input::GetMousePosition();
+    const i32       mx  = i32(std::floor(m.x / this.viewScale));
+    const i32       my  = i32(std::floor(m.y / this.viewScale));
+
+    if (this.isMouseEnabled()) {
+      const auto push = [&](agui::MouseEvent::Type type, agui::MouseButton button, i32 wheel) {
+        this.pushMouseEvent(agui::MouseInput(type, button, mx, my, wheel, now, mod.alt, mod.shift, mod.ctrl));
+      };
+
+      if (m.x != this.lastMouse.x || m.y != this.lastMouse.y) {
+        push(agui::MouseEvent::Type::MOUSE_MOVE, agui::MouseButton::NONE, 0);
+        this.lastMouse = m;
+      }
+
+      constexpr std::Pair<MouseButton, agui::MouseButton> kButtons[] = {
+        { MOUSE_BUTTON_LEFT, agui::MouseButton::LEFT },
+        { MOUSE_BUTTON_RIGHT, agui::MouseButton::RIGHT },
+        { MOUSE_BUTTON_MIDDLE, agui::MouseButton::MIDDLE },
+      };
+      for (const auto& [rl, ag] : kButtons) {
+        if (input::IsMouseButtonPressed(rl))  push(agui::MouseEvent::Type::MOUSE_DOWN, ag, 0);
+        if (input::IsMouseButtonReleased(rl)) push(agui::MouseEvent::Type::MOUSE_UP, ag, 0);
+      }
+
+      const f32 wheel = input::GetMouseWheelMove();
+      if (wheel > 0) push(agui::MouseEvent::Type::MOUSE_WHEEL_UP, agui::MouseButton::NONE, 1);
+      if (wheel < 0) push(agui::MouseEvent::Type::MOUSE_WHEEL_DOWN, agui::MouseButton::NONE, -1);
+    }
+
+    if (this.isKeyboardEnabled()) {
+      const auto push = [&](agui::KeyEvent::KeyboardEventEnum type, agui::KeyEnum key,
+                            agui::ExtendedKeyEnum ext, u32 unichar, i32 rlKey) {
+        this.pushKeyboardEvent(agui::KeyboardInput(type, key, ext, unichar, now, mod.alt, mod.shift,
+                                              mod.ctrl, mod.meta, agui::BackendKeycode(rlKey), 0));
+      };
+
+      for (const KeyMap& k : kKeys) {
+        if (this.keyFilter && this.keyFilter(k.raylib)) continue;
+        const u32 uni = u32(k.key);
+        if (input::IsKeyPressed(k.raylib))       push(agui::KeyEvent::KEY_DOWN, k.key, k.ext, uni, k.raylib);
+        if (input::IsKeyPressedRepeat(k.raylib)) push(agui::KeyEvent::KEY_REPEAT, k.key, k.ext, uni, k.raylib);
+        if (input::IsKeyReleased(k.raylib))      push(agui::KeyEvent::KEY_UP, k.key, k.ext, uni, k.raylib);
+      }
+
+      // Printable text. Agui's KeyEnum values are ASCII, so an ASCII codepoint
+      // doubles as the key (uppercased, which is how the enum spells letters).
+      for (i32 ch = input::GetCharPressed(); ch > 0; ch = input::GetCharPressed()) {
+        const i32 upper = (ch >= 'a' && ch <= 'z') ? ch - 'a' + 'A' : ch;
+        const auto key  = upper < 128 ? agui::KeyEnum(upper) : agui::KEY_NONE;
+        push(agui::KeyEvent::KEY_DOWN, key, agui::EXT_KEY_NONE, u32(ch), 0);
+        push(agui::KeyEvent::KEY_UP, key, agui::EXT_KEY_NONE, u32(ch), 0);
+      }
+
+      // Ctrl and a letter is a shortcut -- select all, copy, cut, paste -- and
+      // no character comes for it, so the letter keys go as keys of their own,
+      // with no text. Not with Alt as well: that is AltGr, which types text.
+      if ((mod.ctrl && !mod.alt) || mod.meta) {
+        for (i32 k = ::KEY_A; k <= ::KEY_Z; ++k) {
+          if (this.keyFilter && this.keyFilter(k)) continue;
+          const auto key = agui::KeyEnum(k);  // both spell letters in uppercase ASCII
+          if (input::IsKeyPressed(k))       push(agui::KeyEvent::KEY_DOWN, key, agui::EXT_KEY_NONE, 0, k);
+          if (input::IsKeyPressedRepeat(k)) push(agui::KeyEvent::KEY_REPEAT, key, agui::EXT_KEY_NONE, 0, k);
+          if (input::IsKeyReleased(k))      push(agui::KeyEvent::KEY_UP, key, agui::EXT_KEY_NONE, 0, k);
+        }
+      }
+    }
+  }
+
+  f64 getTime() const override { return GetTime(); }
+  PlayerInputMethod getInputMethod() override { return PlayerInputMethod::KeyboardAndMouse; }
+
+private:
+  ::Vector2 lastMouse{ -1.0f, -1.0f };
+  f32     viewScale = 1.0f;
+
+  std::Function<bool(i32 key)> keyFilter;
+};
+
+class RaylibCursorProvider : public agui::CursorProvider {
+public:
+  bool setCursor(CursorEnum cursor) override
+  {
+    switch (cursor) {
+    case EDIT_CURSOR:
+      if (GLFWcursor* ibeam = IBeam()) glfwSetCursor(glfwGetCurrentContext(), ibeam);
+      else                             SetMouseCursor(MOUSE_CURSOR_IBEAM);
+    case LINK_CURSOR:      SetMouseCursor(MOUSE_CURSOR_POINTING_HAND);
+    case MOVE_CURSOR:      SetMouseCursor(MOUSE_CURSOR_RESIZE_ALL);
+    case RESIZE_N_CURSOR, RESIZE_S_CURSOR:  SetMouseCursor(MOUSE_CURSOR_RESIZE_NS);
+    case RESIZE_E_CURSOR, RESIZE_W_CURSOR:  SetMouseCursor(MOUSE_CURSOR_RESIZE_EW);
+    case RESIZE_NW_CURSOR, RESIZE_SE_CURSOR: SetMouseCursor(MOUSE_CURSOR_RESIZE_NWSE);
+    case RESIZE_NE_CURSOR, RESIZE_SW_CURSOR: SetMouseCursor(MOUSE_CURSOR_RESIZE_NESW);
+    case BUSY_CURSOR, QUESTION_CURSOR, ARROW_CURSOR, DEFAULT_CURSOR:   SetMouseCursor(MOUSE_CURSOR_DEFAULT);
+    }
+    return true;
+  }
+};
+
+// The cursors made for the window, before it closes. Another window -- the
+// tests open one for each scenario -- makes its own.
+}  // namespace agui_raylib
+
+// macro written out at its uses: GLFW_INCLUDE_NONE
+
+private ::Color ToRaylib(const agui::Color& c, f32 opacity = 1.0f)
+{
+  const auto byte = [](f32 v) { return (u8)std::clamp(i32(std::lround(v * 255.0f)), 0, 255); };
+  return ::Color{ byte(c.getR()), byte(c.getG()), byte(c.getB()), byte(c.getA() * opacity) };
+}
+
+private agui::Color Multiply(const agui::Color& a, const agui::Color& b)
+{
+  return agui::Color(a.getR() * b.getR(), a.getG() * b.getG(), a.getB() * b.getB(), a.getA() * b.getA());
+}
+
+private bool IsFullScreen(const agui::Rectangle& r) { return r == agui::Graphics::FULL_SCREEN_RECTANGLE; }
+
+// Draws with each texel's colour inverted (its alpha kept): Agui's
+// InvertColors, which frame_action_button asks of its white icon when hovered,
+// turning it black. Made on first use, when the GL context is up.
+private const ::Shader& InvertShader()
+{
+  static const ::Shader shader = LoadShaderFromMemory(nullptr, R"(#version 330
+in vec2 fragTexCoord;
+in vec4 fragColor;
+uniform sampler2D texture0;
+uniform vec4 colDiffuse;
+out vec4 finalColor;
+void main()
+{
+  vec4 texel = texture(texture0, fragTexCoord);
+  finalColor = vec4(1.0 - texel.rgb, texel.a) * colDiffuse * fragColor;
+})");
+  return shader;
+}
+
+// A piece drawn bigger than its texels (the 1-texel middle of a 9-slice, say)
+// is sampled between texel centres all the way across, so bilinear filtering
+// blends in the texels around it -- a flat panel turns into a gradient of its
+// neighbours. Pulling the source in by up to half a texel keeps every sample
+// inside the piece.
+private void KeepSamplesInside(f32& start, f32& size, f32 destSize)
+{
+  if (destSize <= size) return;
+  const f32 inset = std::min(0.5f, size * 0.5f - 0.001f);
+  start += inset;
+  size -= 2 * inset;
+}
+
+// ------------------------------------------------------------ rich text ----
+
+private std::Map<std::String, const agui_raylib::RaylibFont*, std::Less<>>& Fonts()
+{
+  static std::Map<std::String, const agui_raylib::RaylibFont*, std::Less<>> fonts;
+  return fonts;
+}
+
+private bool HasTags(std::StringView text) { return text.find('[') != std::StringView::npos; }
+
+// "#rrggbb", or "r,g,b" in 0-255.
+private std::Optional<agui::Color> ParseColor(std::StringView spec)
+{
+  i32 rgb[3] = {};
+  if (spec.size() == 7 && spec[0] == '#') {
+    for (i32 i = 0; i < 3; ++i) {
+      if (std::fromChars(spec.data() + 1 + 2 * i, spec.data() + 3 + 2 * i, rgb[i], 16).ec != std::Errc()) return std::nullopt;
+    }
+  } else {
+    const char* at  = spec.data();
+    const char* end = spec.data() + spec.size();
+    for (i32 i = 0; i < 3; ++i) {
+      const auto [next, error] = std::fromChars(at, end, rgb[i]);
+      if (error != std::Errc() || (i < 2 ? next == end || *next != ',' : next != end)) return std::nullopt;
+      at = next + 1;
+    }
+  }
+  return agui::Color(f32(rgb[0]) / 255.0f, f32(rgb[1]) / 255.0f, f32(rgb[2]) / 255.0f, 1.0f);
+}
+
+// Calls onTag(tag, at, end) for each tag of `text` that rich text knows --
+// [font=...] naming a registered font, [color=...] that parses, [/font],
+// [/color] -- with the tag's text between the brackets and where it is.
+private template<class OnTag>
+void ForEachTag(std::StringView text, OnTag&& onTag)
+{
+  usize at = 0;
+  while ((at = text.find('[', at)) != std::StringView::npos) {
+    const usize close = text.find(']', at);
+    if (close == std::StringView::npos) return;
+    const std::StringView tag = text.substr(at + 1, close - at - 1);
+    const bool known = (tag.starts_with("font=") && Fonts().contains(tag.substr(5))) ||
+                       (tag.starts_with("color=") && ParseColor(tag.substr(6))) || tag == "/font" || tag == "/color";
+    if (known) onTag(tag, at, close + 1);
+    at = known ? close + 1 : at + 1;  // anything else is just text
+  }
+}
+
+// Calls piece(text, font, colour) for each stretch of `text` between tags,
+// with the font and the colour (if any) the tags around it ask for.
+private template<class Piece>
+void ForEachRun(std::StringView text, const agui_raylib::RaylibFont* base, Piece&& piece)
+{
+  std::Vector<const agui_raylib::RaylibFont*>          fonts{ base };
+  std::Vector<std::Optional<agui::Color>> colors{ std::nullopt };
+  usize start = 0;
+  ForEachTag(text, [&](std::StringView tag, usize at, usize end) {
+    if (at > start) piece(text.substr(start, at - start), fonts.back(), colors.back());
+    start = end;
+    if (tag.starts_with("font=")) fonts.push_back(Fonts().find(tag.substr(5))->second);
+    else if (tag.starts_with("color=")) colors.push_back(ParseColor(tag.substr(6)));
+    else if (tag == "/font" && fonts.size() > 1) fonts.pop_back();
+    else if (tag == "/color" && colors.size() > 1) colors.pop_back();
+  });
+  if (text.size() > start) piece(text.substr(start), fonts.back(), colors.back());
+}
+
+// The tags `text` leaves open, added to those open before it: what a line
+// wrapped out of the middle of tagged text has to start with.
+private void TrackOpenTags(std::StringView text, std::Vector<std::String>& open)
+{
+  ForEachTag(text, [&open](std::StringView tag, usize, usize) {
+    if (tag.front() != '/') {
+      open.push_back("[" + std::String(tag) + "]");
+      return;
+    }
+    const std::StringView kind = tag.substr(1);  // "font" or "color"
+    for (auto it = open.rbegin(); it != open.rend(); ++it) {
+      if (std::StringView(*it).substr(1, kind.size()) == kind) {
+        open.erase(std::next(it).base());
+        break;
+      }
+    }
+  });
+}
+
+// Agui's hook for rich text: text with tags gets RichTextData, and a label
+// that has some is laid out with rich widths and drawn through
+// Graphics::drawTextLines(ResizableText...), which keeps a line's tags open
+// into the next.
+private class RichTextHandler : public agui::RichTextHandler {
+public:
+  void getTextDrawSections(std::StringView, const agui::Font*, agui::RichTextSetting, agui::RichTextData&) override {}
+
+  void getTextDrawSections(std::StringView text, const agui::Font* font, agui::RichTextSetting setting,
+                           std::UniquePtr<agui::RichTextData>& data) override
+  {
+    if (setting == agui::RichTextSetting::Disabled || !HasTags(text)) {
+      data.reset();
+      return;
+    }
+    if (!data) data = std::makeUnique<agui::RichTextData>();
+    data->lineHeight = font->getLineHeight();
+  }
+
+  void getTextDrawSections(std::StringView, const agui::Font*, agui::RichTextSetting) override {}
+};
+namespace agui_raylib {
+
+// ---------------------------------------------------------------- images ----
+
+implicit RaylibImage::RaylibImage(std::SharedPtr<Texture2D> texture)
+    : RaylibImage(texture, ::Rectangle{ 0, 0, f32(texture->width), f32(texture->height) })
+{
+}
+
+// A texture that unloads itself when its last owner lets it go (unless the window, and with it the GPU's
+// context, is gone already).
+struct OwnedTexture : Texture2D
+{
+  OwnedTexture(Texture2D texture) : Texture2D(texture) {}
+  ~OwnedTexture()
+  {
+    if (IsWindowReady())
+      UnloadTexture(this);
+  }
+};
+
+std::SharedPtr<Texture2D> MakeSharedTexture(const ::Image& image)
+{
+  return std::SharedPtr<OwnedTexture>(new OwnedTexture(LoadTextureFromImage(image)));
+}
+
+// ----------------------------------------------------------------- fonts ----
+
+void RegisterFont(const std::String& name, const RaylibFont* font) { Fonts()[name] = font; }
+
+// -------------------------------------------------------------- graphics ----
+
+// ----------------------------------------------------------------- input ----
+
+}  // namespace agui_raylib
+private struct KeyMap {
+  KeyboardKey          raylib;
+  agui::KeyEnum        key;
+  agui::ExtendedKeyEnum ext;
+};
+
+// Keys Agui cares about beyond printable characters (those come in through
+// GetCharPressed so they carry the right unichar for the keyboard layout).
+private constexpr KeyMap kKeys[] = {
+  { ::KEY_ENTER,         agui::KEY_ENTER,     agui::EXT_KEY_NONE },
+  { ::KEY_KP_ENTER,      agui::KEY_ENTER,     agui::EXT_KEY_NONE },
+  { ::KEY_ESCAPE,        agui::KEY_ESCAPE,    agui::EXT_KEY_NONE },
+  { ::KEY_TAB,           agui::KEY_TAB,       agui::EXT_KEY_NONE },
+  { ::KEY_BACKSPACE,     agui::KEY_BACKSPACE, agui::EXT_KEY_NONE },
+  { ::KEY_DELETE,        agui::KEY_DELETE,    agui::EXT_KEY_NONE },
+  { ::KEY_UP,            agui::KEY_NONE,      agui::EXT_KEY_UP },
+  { ::KEY_DOWN,          agui::KEY_NONE,      agui::EXT_KEY_DOWN },
+  { ::KEY_LEFT,          agui::KEY_NONE,      agui::EXT_KEY_LEFT },
+  { ::KEY_RIGHT,         agui::KEY_NONE,      agui::EXT_KEY_RIGHT },
+  { ::KEY_HOME,          agui::KEY_NONE,      agui::EXT_KEY_HOME },
+  { ::KEY_END,           agui::KEY_NONE,      agui::EXT_KEY_END },
+  { ::KEY_PAGE_UP,       agui::KEY_NONE,      agui::EXT_KEY_PAGE_UP },
+  { ::KEY_PAGE_DOWN,     agui::KEY_NONE,      agui::EXT_KEY_PAGE_DOWN },
+  { ::KEY_INSERT,        agui::KEY_NONE,      agui::EXT_KEY_INSERT },
+  { ::KEY_LEFT_SHIFT,    agui::KEY_NONE,      agui::EXT_KEY_LEFT_SHIFT },
+  { ::KEY_RIGHT_SHIFT,   agui::KEY_NONE,      agui::EXT_KEY_RIGHT_SHIFT },
+  { ::KEY_LEFT_CONTROL,  agui::KEY_NONE,      agui::EXT_KEY_LEFT_CONTROL },
+  { ::KEY_RIGHT_CONTROL, agui::KEY_NONE,      agui::EXT_KEY_RIGHT_CONTROL },
+  { ::KEY_LEFT_ALT,      agui::KEY_NONE,      agui::EXT_KEY_ALT },
+  { ::KEY_RIGHT_ALT,     agui::KEY_NONE,      agui::EXT_KEY_ALTGR },
+};
+
+private struct Modifiers {
+  bool alt, shift, ctrl, meta;
+};
+
+private Modifiers CurrentModifiers()
+{
+  return { input::IsKeyDown(::KEY_LEFT_ALT) || input::IsKeyDown(::KEY_RIGHT_ALT),
+           input::IsKeyDown(::KEY_LEFT_SHIFT) || input::IsKeyDown(::KEY_RIGHT_SHIFT),
+           input::IsKeyDown(::KEY_LEFT_CONTROL) || input::IsKeyDown(::KEY_RIGHT_CONTROL),
+           input::IsKeyDown(::KEY_LEFT_SUPER) || input::IsKeyDown(::KEY_RIGHT_SUPER) };
+}
+namespace agui_raylib {
+
+}  // namespace agui_raylib
+// The text cursor. Windows' own inverts what is under it, and over the text
+// boxes' middle grey that is the same grey: it vanishes. This one is white
+// with a black edge, seen on anything; made once a window, at the monitor's
+// scale. GLFW takes it away with the window: see ReleaseCursors().
+private GLFWcursor* ibeamMade  = nullptr;
+private bool        ibeamTried = false;
+
+private GLFWcursor* IBeam()
+{
+  GLFWcursor*& made = ibeamMade;
+  if (ibeamTried) return made;
+  ibeamTried = true;
+
+  // An I, in pixels at 100%: the stem, and a short bar across each end.
+  constexpr i32 W = 9, H = 21, MIDDLE = 4;
+  const auto white = [](i32 x, i32 y) {
+    if (x < 0 || y < 1 || x >= W || y > H - 2) return false;
+    return x == MIDDLE || ((y == 1 || y == H - 2) && x >= MIDDLE - 2 && x <= MIDDLE + 2);
+  };
+  const i32 scale = std::max(1, i32(std::lround(GetWindowScaleDPI().y)));
+  std::Vector<u8> pixels(usize(W * scale) * usize(H * scale) * 4, 0);
+  for (i32 y = 0; y < H; ++y) {
+    for (i32 x = 0; x < W; ++x) {
+      bool edge = false;
+      for (i32 dy = -1; dy <= 1; ++dy) {
+        for (i32 dx = -1; dx <= 1; ++dx) edge = edge || white(x + dx, y + dy);
+      }
+      if (!edge) continue;
+      const u8 shade = white(x, y) ? 255 : 0;
+      for (i32 sy = 0; sy < scale; ++sy) {
+        for (i32 sx = 0; sx < scale; ++sx) {
+          u8* p = &pixels[(usize(y * scale + sy) * usize(W * scale) + usize(x * scale + sx)) * 4];
+          p[0] = p[1] = p[2] = shade;
+          p[3] = 255;
+        }
+      }
+    }
+  }
+  const GLFWimage image{ W * scale, H * scale, pixels.data() };
+  made = glfwCreateCursor(&image, W * scale / 2, H * scale / 2);
+  return made;
+}
+namespace agui_raylib {
+
+void ReleaseCursors()
+{
+  if (ibeamMade) glfwDestroyCursor(ibeamMade);
+  ibeamMade  = nullptr;
+  ibeamTried = false;
+}
+}  // namespace agui_raylib
+
+// Agui's TextBox copies and pastes through this; raylib has the platform code.
+namespace agui::SystemClipboard {
+void copy(const std::String& text) { SetClipboardText(text.c_str()); }
+
+std::String paste(bool filterNewlines)
+{
+  const char* raw = GetClipboardText();
+  std::String text = raw ? raw : "";
+  if (filterNewlines) {
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+  }
+  return text;
+}
+}  // namespace agui::SystemClipboard

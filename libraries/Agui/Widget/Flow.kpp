@@ -1,0 +1,119 @@
+namespace agui
+{
+  class Flow : public Layout
+  {
+  public:
+    implicit Flow(const FlowStyle* parentStyle = &Flow::defaultStyle)
+      : style(&this, parentStyle)
+    {
+      this.shrinkInReactionToSetSize();
+    }
+
+    virtual ~Flow();
+
+  protected:
+    virtual void layoutChildren(SetSizeInfo setSizeInfo) override
+    {
+      i32 x = 0, y = 0;
+      std::Vector<Widget*> currentRow;
+      i32 highestWidget = 0;
+      i32 maxX = 0;
+      for (Widget* widget : VisibleChildren(&this))
+      {
+        i32 right = x + widget->getWidth();
+        if (!currentRow.empty() &&
+            (this.style.getMaxOnRow() && currentRow.size() >= this.style.getMaxOnRow() ||
+             this.style.getMaximalWidth() > 0 && right > this.style.getMaximalWidth() ||
+             setSizeInfo.reactionToSetSize && right > this.getContentWidth()))
+        {
+          maxX = std::max(maxX, x - this.style.getHorizontalSpacing());
+          this.finishRow(currentRow, highestWidget, x, y);
+        }
+        widget->setLocation(x, y);
+        x += widget->getWidth() + this.style.getHorizontalSpacing();
+        if (widget->getHeight() > highestWidget)
+          highestWidget = widget->getHeight();
+        currentRow.push_back(widget);
+      }
+
+      if (!currentRow.empty())
+      {
+        maxX = std::max(maxX, x - this.style.getHorizontalSpacing());
+        this.finishRow(currentRow, highestWidget, x, y);
+      }
+      y -= this.style.getVerticalSpacing(); // last row vertical spacing correction
+
+      if (this.canShrink(setSizeInfo.reactionToSetSize))
+        this.setContentSizeInternal(maxX, y);
+      else
+        this.setContentSizeInternal(std::max(std::max(this.style.getNaturalWidth(), maxX), this.getContentWidth()),
+                                    std::max(this.style.getNaturalHeight(), y));
+      this.sizeBeforeStretching.height = this.getHeight();
+    }
+
+    void finishRow(std::Vector<Widget*>& currentRow, i32& highestWidget, i32& x, i32& y)
+    {
+      assert(!currentRow.empty());
+
+      if ((this.style.getVerticalAlign() == VerticalAlign::Center) && currentRow.size() > 1)
+      {
+        for (Widget* widget : currentRow)
+        {
+          i32 usableHeight = currentRow.size() > 1 ? highestWidget : this.getContentHeight();
+          widget->setLocation(widget->getLocation().x,
+                              widget->getLocation().y + (this.style.getVerticalAlign() == VerticalAlign::Center ? (std::max(usableHeight - widget->getHeight(), 0)) / 2 : 0));
+        }
+      }
+
+      x = 0;
+      y += highestWidget + this.style.getVerticalSpacing();
+      highestWidget = 0;
+      currentRow.clear();
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      i32 result = 0;
+      for (const Widget* child : ConstVisibleChildren(&this))
+        result += child->maximumHorizontalSquashSize();
+      i32 lastWidgetRight = this.empty() ? 0 : this.getChildren().back()->getRightBorder();
+      i32 contentWidth = this.getContentWidth();
+      if (lastWidgetRight < contentWidth)
+        result += contentWidth - lastWidgetRight;
+      return result;
+    }
+
+  public:
+    virtual Style* getStyle() override { return &this.style; }
+    virtual void setMinOnRow(u32 min) { this.minOnRow = min; }
+    virtual i32 getContentsHeight() const { return this.contentsHeight; }
+    virtual i32 getContentsWidth() const { return this.getWidth() - this.getLeftPadding() - this.getRightPadding(); }
+
+    virtual void resizeToContents() override
+    {
+      if (this.isHorizontallyStretchable())
+      {
+        i32 highestWidget = 0;
+        for (Widget* widget : VisibleChildren(&this))
+          highestWidget = std::max(highestWidget, widget->getHeight());
+        Widget::setSize(0, highestWidget + this.getVerticalPaddings());
+        return;
+      }
+      super::resizeToContents();
+    }
+
+    static FlowStyle defaultStyle;
+
+    FlowStyle style;
+  private:
+    u32 contentsHeight = 0;
+    u32 minOnRow = 0;
+  };
+}
+
+namespace agui
+{
+  FlowStyle Flow::defaultStyle;
+
+  Flow::~Flow() = default;
+}

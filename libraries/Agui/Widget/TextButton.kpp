@@ -1,0 +1,115 @@
+namespace agui
+{
+  /** Button that can be pushed or toggled. */
+  class TextButton : public Button
+  {
+  protected:
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point&) override
+    {
+      if (this.getText().empty())
+        return;
+
+      Color fontColor = this.getFontColor();
+      const agui::Rectangle contentRectangle = this.getContentSizeAsRectangle();
+      paintEvent.graphics()->pushClippingRect(&this, contentRectangle + agui::Point(0, this.currentVerticalOffset()), true);
+      i32 remarkSize = 0;
+      if (Widget* remark = this.getRemark())
+        remarkSize += remark->getWidth();
+      ResizableText::drawTextArea(paintEvent.graphics(),
+                                  this.style.getFont(),
+                                  Rectangle(this.getTextOffset(),
+                                            this.currentVerticalOffset(),
+                                            contentRectangle.width - this.getTextOffset() - remarkSize,
+                                            contentRectangle.height),
+                                  fontColor,
+                                  this.getText(),
+                                  this.style.getHorizontalAlign(),
+                                  this.style.getVerticalAlign(),
+                                  agui::RichTextSetting::Enabled,
+                                  ResizableText::Ellipsis::True,
+                                  UnderlineText::False,
+                                  TextHighlightErrorColors::defaults(),
+                                  HighlightedText::fromBool(this.state != ClickState::DEFAULT || this.isToggled()));
+      if (this.strikethrough)
+        paintEvent.graphics()->drawFilledRectangle(Rectangle(Point(this.getTextOffset(), this.getContentHeight() / 2 - 1), Dimension(this.getContentWidth(), 2)),
+                                                              this.style.getStrikethroughColor());
+      paintEvent.graphics()->popClippingRect();
+    }
+
+    i32 getTextHeight() { return this.getText().empty() ? 0 : this.style.getFont()->getLineHeight(); }
+
+    i32 calculateContentHeight()
+    {
+      return std::max(this.getContentHeight(), this.getTextHeight());
+    } // useful before height is set
+
+  public:
+    implicit TextButton(const ButtonStyle* parentStyle = &Button::defaultStyle)
+      : Button(parentStyle)
+    {
+      this.mouseButtonFilter = MouseButton::LEFT;
+      this.disableFireClickOnMouseDown();
+      this.resetState();
+    }
+
+    implicit TextButton(std::String&& text, const ButtonStyle* parentStyle = &Button::defaultStyle)
+      : TextButton(parentStyle)
+    {
+      this.setText(std::move(text));
+    }
+
+    virtual void resizeToContents() override
+    {
+      if (this.isKeepSize())
+        return;
+
+      if (this.getText().empty())
+      {
+        this.setSize(std::max(this.getHorizontalPaddings() + this.getTextOffset(), this.style.getNaturalWidth()), std::max(this.getVerticalPaddings(), this.style.getNaturalHeight()));
+        return;
+      }
+
+      i32 width = this.style.getFont()->getTextWidth(this.getText(), RichTextSetting::Enabled) + this.getHorizontalPaddings() + this.getTextOffset();
+      if (Widget* remark = this.getRemark())
+        width += remark->getWidth() + this.getRightPadding();
+
+      this.setSize(std::max(width, this.style.getNaturalWidth()),
+                   std::max(this.getVerticalPaddings() + this.style.getFont()->getLineHeight(), this.style.getNaturalHeight()));
+    } // Resizes the button to fit the width and height of the text + margins.
+
+    virtual void onSizeChanged(Dimension originalSize) override
+    {
+      super::onSizeChanged(originalSize);
+      if (Widget* remark = this.getRemark())
+        remark->setLocation(agui::Point(this.getContentWidth() - remark->getWidth(), 0));
+    }
+
+    virtual ~TextButton() = default;
+    void setTextAlignment(AreaAlign alignment) { this.textAlignment = alignment; }
+    AreaAlign getTextAlignment() const { return this.textAlignment; }
+    virtual i32 getTextOffset() { return 0; } // creates space left of the text; used for an icon
+
+    //true if the text is too long to fit the button. It's used internally but can be used by custom tooltip logic also.
+    bool shouldShowTooltip()
+    {
+      return this.getContentWidth() < this.style.getFont()->getTextWidth(this.getText(), RichTextSetting::Enabled);
+    }
+
+    Widget* getRemark() { return this.getPrivateChildCount() ? this.getPrivateChildAt(0u) : nullptr; }
+
+    virtual ToolTip* createToolTip() override
+    {
+      if (this.shouldShowTooltip())
+        return new ToolTip(this.getText(), "");
+      return nullptr;
+    }
+
+    virtual bool genericSearch(const LowercaseString& filter) override
+    {
+      return this.setShownBySearch(StringMatcher::matchesSearchPattern(this.getText(), filter) != StringMatcherResult::NoMatch);
+    }
+
+  private:
+    AreaAlign textAlignment = AreaAlign::CenterMiddle;
+  };
+}

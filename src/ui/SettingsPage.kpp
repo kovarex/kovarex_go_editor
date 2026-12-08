@@ -1,0 +1,448 @@
+// The Settings page: graphics (the interface scale among them), how the board
+// is shown, and making .sgf files open in this program.
+//
+// Built the way Factorio's OtherSettingsGui is: bordered frames under a
+// subheader, each a setting's name with its control pushed to the right, or a
+// group of check boxes under a caption; a red reset button in the subheader.
+// Hovering the reset button lights up (as if hovered) every control it would
+// put back to its default, and hovering Back every one changed since the page
+// opened. Pressing reset only changes the page, and like any other change
+// here that is only kept by Confirm.
+//
+// It edits a draft of the settings, taken when the page opens, and nothing
+// it changes is applied until Confirm: then the App takes the draft's
+// graphics and board settings as its own, applies them and saves them. Back
+// (or Esc) just drops the draft. The file association is not a setting: its
+// button asks the App to do it there and then.
+
+  // namespace agui
+
+namespace ui {
+class SettingsPage : public agui::GenericTargetable {
+public:
+  SettingsPage(Theme& theme, const Settings& live, std::Function<void()> onAssociate, std::Function<void()> onConfirm,
+               std::Function<void()> onBack);
+
+  agui::Window& root() { return this.window; }
+
+  // The page is being opened: the draft starts as the settings are now.
+  void open()
+  {
+    this.search->clearAndHide();
+    this.settings   = this.live;
+    this.openedWith = this.live;
+    this.refresh();
+  }
+
+  // What the page has made of the settings, for Confirm to keep -- and for
+  // the interface scale's keyboard shortcut to change while the page is up.
+  Settings& draft() { return this.settings; }
+
+  // Brings every control in line with the settings: when the page opens,
+  // when changes are thrown away, and when the interface scale's keyboard
+  // shortcut changes it from outside.
+  void refresh()
+  {
+    using Graphics = Settings::Graphics;
+    const Graphics& g = this.settings.graphics;
+    this.mode->setSelectedIndex(g.windowedFullscreen ? 1 : 0);
+    if (this.vsync->isChecked() != g.vsync) this.vsync->setChecked(g.vsync);
+    const auto limit = std::find(this.fpsLimits.begin(), this.fpsLimits.end(), g.fpsLimit);
+    if (limit != this.fpsLimits.end()) this.fps->setSelectedIndex(i32(limit - this.fpsLimits.begin()));
+    for (const auto& [box, field] : this.boardChecks) {
+      if (box->isChecked() != this.settings.board.*field) box->setChecked(this.settings.board.*field);
+    }
+
+    agui::RadioButton* chosen = g.automaticScale ? this.automaticScale : this.manualScale;
+    if (!chosen->isChecked()) this.scaleChoice.setOnlySelected(chosen);
+    this.manualScaleSlider->setValue(g.interfaceScale);
+    if (!this.manualScaleValue->isFocused()) this.manualScaleValue->setText(Percent(g.interfaceScale));
+    // Factorio's disabled look for the manual scale while it isn't the one used.
+    if (this.manualScaleSlider->isEnabled() == g.automaticScale) {
+      this.manualScaleSlider->setEnabled(!g.automaticScale);
+      this.manualScaleValue->setEnabled(!g.automaticScale);
+    }
+
+    const i32 delay = g.tooltipDelay;
+    this.tooltipDelay->setValue(delay == Graphics::TOOLTIPS_NEVER ? Graphics::MAX_TOOLTIP_DELAY + Graphics::TOOLTIP_DELAY_STEP : delay);
+    // Not under the cursor of someone typing in it.
+    if (!this.tooltipDelayValue->isFocused()) this.tooltipDelayValue->setText(DelayText(delay));
+
+    this.changed();
+  }
+
+  // What the automatic interface scale works out to for the window as it is,
+  // for the label on its choice. Cheap when it hasn't changed.
+  void setAutomaticScale(i32 percent)
+  {
+    if (percent == this.automatic) return;
+    this.automatic = percent;
+    this.automaticScale->setText("Automatic (" + Percent(percent) + ")");
+  }
+
+  // The search in its title bar.
+  SearchBar& searchBar() { return *this.search; }
+
+  // What the line under the association button says.
+  void setAssociation(const std::String& text, bool good)
+  {
+    this.association->style.setParent(good ? &this.theme.goodLabel : &this.theme.badLabel);
+    this.association->setText(text);
+  }
+
+private:
+  // A bordered frame at the end of `content`, with a caption if given.
+  agui::Frame& section(agui::VerticalFlow& content, const char* caption = nullptr)
+  {
+    agui::Frame& frame = make<agui::Frame>(agui::GuiDirection::Vertical, &this.theme.borderedFrame);
+    if (caption) frame << agui::label(caption, &this.theme.captionLabel);
+    content << frame;
+    return frame;
+  }
+
+  // A setting's name, followed by an info icon when it has a tooltip.
+  agui::Widget& name(const char* text, const char* tip, const agui::LabelStyle* style = nullptr)
+  {
+    agui::Label& label = style ? agui::label(text, style) : agui::label(text);
+    // A caption that names a setting is what search finds it by.
+    if (style == &this.theme.captionLabel) label.dontIgnoreBySearch();
+    if (!tip) return label;
+    // Factorio's setToolTipWithInfoIcon puts an info icon after the text, and
+    // either of them shows the tooltip.
+    label.setToolTip(tip);
+    agui::HorizontalFlow& flow = row(4);
+    flow << label << this.info(tip);
+    return flow;
+  }
+
+  agui::ImageWidget& info(const char* tip)
+  {
+    agui::ImageWidget& icon = make<agui::ImageWidget>(this.theme.infoIcon());
+    icon.style.setMinimalWidth(INFO_W);
+    icon.style.setMaximalWidth(INFO_W);
+    icon.style.setMinimalHeight(INFO_H);
+    icon.style.setMaximalHeight(INFO_H);
+    icon.setToolTip(tip);
+    return icon;
+  }
+
+  // A row of `section`: the setting's name, and its control at the right end.
+  void settingRow(agui::Frame& section, const char* name, const char* tip, agui::Widget& control)
+  {
+    agui::HorizontalFlow& flow = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+    flow << this.name(name, tip) << agui::pusher << control;
+    section << flow;
+  }
+
+  // A check box goes straight into its section, being its own name.
+  void checkRow(agui::Frame& section, agui::CheckBox& box, const char* tip) { section << this.withInfo(box, tip); }
+
+  // A check box or radio button followed by an info icon, when it has a tip.
+  agui::Widget& withInfo(agui::ToggleButton& toggle, const char* tip)
+  {
+    if (!tip) return toggle;
+    toggle.setToolTip(tip);
+    agui::HorizontalFlow& flow = row(4);
+    flow.style.setVerticalAlign(agui::VerticalAlign::Center);
+    flow << toggle << this.info(tip);
+    return flow;
+  }
+
+  // After any change: the reset button is only there to press when there is
+  // something to reset, and says how much.
+  void changed() { this.resettable.changed(); }
+
+  // The value typed into the manual scale's field, if it can be read.
+  void typedManualScale()
+  {
+    const std::String text = this.manualScaleValue->getText();
+    if (const usize digit = text.find_first_of("0123456789"); digit != std::String::npos) {
+      this.settings.graphics.interfaceScale = ClampedInterfaceScale(std::stoi(text.substr(digit, 9)));
+    }
+    // Anything else puts back what was there.
+    this.manualScaleValue->setText(Percent(this.settings.graphics.interfaceScale));
+    this.refresh();
+  }
+
+  // The value typed into the tooltip delay's field, if it can be read.
+  void typedTooltipDelay()
+  {
+    using Graphics = Settings::Graphics;
+    std::String text = this.tooltipDelayValue->getText();
+    for (char& c : text) c = char(::tolower(static_cast<u8>(c)));
+
+    i32& delay = this.settings.graphics.tooltipDelay;
+    if (text.find("never") != std::String::npos) {
+      delay = Graphics::TOOLTIPS_NEVER;
+    } else if (text.find("instant") != std::String::npos) {
+      delay = 0;
+    } else if (const usize digit = text.find_first_of("0123456789"); digit != std::String::npos) {
+      // The nearest step the slider has.
+      const i32 ms = std::stoi(text.substr(digit, 9));
+      const i32 step = Graphics::TOOLTIP_DELAY_STEP;
+      delay = std::clamp((ms + step / 2) / step * step, 0, Graphics::MAX_TOOLTIP_DELAY);
+    }
+    // Anything else puts back what was there.
+    this.tooltipDelayValue->setText(DelayText(delay));
+    this.refresh();
+  }
+
+  const Settings&  live;        // the App's, as they are applied
+  Settings         settings;    // the draft the page edits
+  Settings         openedWith;  // the draft as the page opened, for Back's highlight
+  Theme&           theme;
+  agui::Window     window;
+  Resettable       resettable;
+  SearchBar*       search = nullptr;
+
+  std::Vector<i32> fpsLimits;  // what each of the drop-down's items means
+  agui::DropDown*  mode              = nullptr;
+  agui::CheckBox*  vsync             = nullptr;
+  agui::DropDown*  fps               = nullptr;
+  agui::RadioButton* automaticScale    = nullptr;
+  agui::RadioButton* manualScale       = nullptr;
+  agui::RadioButtonGroup scaleChoice;
+  agui::Slider*    manualScaleSlider = nullptr;
+  agui::TextField* manualScaleValue  = nullptr;
+  i32              automatic         = 0;  // the automatic scale the label shows
+  agui::Slider*    tooltipDelay      = nullptr;
+  agui::TextField* tooltipDelayValue = nullptr;
+  agui::Label*     association       = nullptr;
+
+  // The board's check boxes, and the setting each stands for.
+  std::Vector<std::Pair<agui::CheckBox*, bool Settings::Board::*>> boardChecks;
+};
+}  // namespace ui
+
+// What the reset button puts back: the settings a first run starts with.
+private const Settings DEFAULTS{};
+
+// The info icon after a name that has a tooltip: as tall as a line of text.
+private constexpr i32 INFO_W = 8;
+private constexpr i32 INFO_H = 20;
+
+// other_settings_gui_button and other_settings_slider.
+private constexpr i32 SETTING_BUTTON_PX = 120;
+private constexpr i32 SLIDER_PX         = 250;
+
+private std::String Percent(i32 value) { return std::toString(value) + "%"; }
+
+private std::String DelayText(i32 delay)
+{
+  if (delay == Settings::Graphics::TOOLTIPS_NEVER) return "Never";
+  if (delay == 0) return "Instant";
+  return std::toString(delay) + " ms";
+}
+namespace ui {
+
+SettingsPage::SettingsPage(Theme& theme, const Settings& live, std::Function<void()> onAssociate,
+                           std::Function<void()> onConfirm, std::Function<void()> onBack)
+    : live(live)
+    , settings(live)
+    , openedWith(live)
+    , theme(theme)
+    , window(agui::GuiDirection::Vertical, "Settings")
+    , resettable(theme,
+                 [&this] {
+                   this.settings.graphics = DEFAULTS.graphics;
+                   this.settings.board    = DEFAULTS.board;
+                   this.refresh();
+                 })
+{
+  this.window.setDragTarget(&this.window);
+  using Graphics = Settings::Graphics;
+
+  // scroll_pane_under_subheader's padding round the bordered frames.
+  agui::VerticalFlow& content = column(4);
+  content.style.setPaddings(4, 4, 4, 4);
+  content.style.setMinimalWidth(480);
+
+  // --- graphics ---
+  this.mode = &make<agui::DropDown>();
+  this.mode->addItems({ "Windowed", "Windowed (fullscreen)" });
+  this.mode->onItemSelect(&this, [&this](i32 i) {
+    this.settings.graphics.windowedFullscreen = i == 1;
+    this.changed();
+  });
+  this.settingRow(this.section(content), "Display mode",
+                  "Windowed (fullscreen) is a borderless window over the whole monitor. The monitor keeps its mode, "
+                  "and alt-tab and other windows work as usual.",
+                  *this.mode);
+  this.resettable.track(*this.mode, [&this](const Settings& other) {
+    return this.settings.graphics.windowedFullscreen != other.graphics.windowedFullscreen;
+  });
+
+  // As Factorio's UI scale: automatic, following the window, or a manual
+  // one on a notched slider -- which, with its value, is only live while
+  // manual is picked.
+  {
+    agui::Frame& scale = this.section(content);
+    // Found as a whole, by its caption or its choices, not choice by choice.
+    scale.setAtomicSearch();
+    scale << this.name("UI scale", nullptr, &this.theme.captionLabel);
+
+    this.automaticScale = &make<agui::RadioButton>(std::String("Automatic"));
+    this.manualScale    = &make<agui::RadioButton>(std::String("Manual"));
+    this.scaleChoice.add(this.automaticScale);
+    this.scaleChoice.add(this.manualScale);
+    this.automaticScale->onCheckChange(&this, [&this](bool on) {
+      if (!on) return;
+      this.settings.graphics.automaticScale = true;
+      this.refresh();
+    });
+    this.manualScale->onCheckChange(&this, [&this](bool on) {
+      if (!on) return;
+      this.settings.graphics.automaticScale = false;
+      this.refresh();
+    });
+    scale << *this.automaticScale;
+
+    this.manualScaleSlider = &make<agui::Slider>(&this.theme.notchedSlider);
+    this.manualScaleSlider->setMinMaxValues(Graphics::MIN_SCALE, Graphics::MAX_SCALE);
+    this.manualScaleSlider->setValueStep(Graphics::SCALE_STEP);
+    this.manualScaleSlider->setDiscreteSlider();
+    this.manualScaleSlider->style.setMinimalWidth(SLIDER_PX);
+    this.manualScaleSlider->onSliderMove(&this, [&this](f64 v) {
+      this.settings.graphics.interfaceScale = ClampedInterfaceScale(i32(std::lround(v)));
+      this.refresh();
+    });
+    this.manualScaleValue = &make<agui::TextField>(&this.theme.sliderValueField);
+    this.manualScaleValue->onConfirm(&this, [&this] { this.typedManualScale(); });
+    this.manualScaleValue->onFocusLose(&this, [&this] { this.typedManualScale(); });
+    agui::HorizontalFlow& manual = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+    manual << *this.manualScale << agui::pusher
+           << *this.manualScaleSlider << *this.manualScaleValue;
+    scale << manual;
+
+    this.resettable.track(*this.automaticScale, [&this](const Settings& other) {
+      return this.settings.graphics.automaticScale != other.graphics.automaticScale;
+    });
+    this.resettable.track(this.manualScaleSlider->marker, [&this](const Settings& other) {
+      return this.settings.graphics.interfaceScale != other.graphics.interfaceScale;
+    });
+  }
+
+  this.fpsLimits = { 0, 30, 60, 120, 144, 240 };
+  // A hand-edited limit that isn't one of the choices gets an item of its own.
+  if (std::find(this.fpsLimits.begin(), this.fpsLimits.end(), this.settings.graphics.fpsLimit) == this.fpsLimits.end()) {
+    this.fpsLimits.push_back(this.settings.graphics.fpsLimit);
+  }
+  this.fps = &make<agui::DropDown>();
+  for (i32 limit : this.fpsLimits) this.fps->addItem(limit ? std::toString(limit) : std::String("None"));
+  this.fps->onItemSelect(&this, [&this](i32 i) {
+    this.settings.graphics.fpsLimit = this.fpsLimits[usize(i)];
+    this.changed();
+  });
+  this.settingRow(this.section(content), "Frame rate limit", nullptr, *this.fps);
+  this.resettable.track(*this.fps, [&this](const Settings& other) { return this.settings.graphics.fpsLimit != other.graphics.fpsLimit; });
+
+  // Like the autosave interval: a caption, then the slider and a text field
+  // that shows its value and takes a typed one.
+  {
+    agui::Frame& delay = this.section(content);
+    delay.setAtomicSearch();
+    const std::String tip = "How long the mouse rests on something before its tooltip shows. Hold " +
+                            ShortcutText("Shift") + " to see tooltips at once, whatever this says.";
+    delay << this.name("Tooltip delay", tip.c_str(), &this.theme.captionLabel);
+    // 0 to 200 ms, and one notch past the end for "never".
+    this.tooltipDelay = &make<agui::Slider>();
+    this.tooltipDelay->setMinMaxValues(0, Graphics::MAX_TOOLTIP_DELAY + Graphics::TOOLTIP_DELAY_STEP);
+    this.tooltipDelay->setValueStep(Graphics::TOOLTIP_DELAY_STEP);
+    this.tooltipDelay->style.setMinimalWidth(SLIDER_PX);
+    this.tooltipDelay->onSliderMove(&this, [&this](f64 v) {
+      const i32 ms = i32(std::lround(v));
+      this.settings.graphics.tooltipDelay = ms > Graphics::MAX_TOOLTIP_DELAY ? Graphics::TOOLTIPS_NEVER : ms;
+      this.refresh();
+    });
+    this.tooltipDelayValue = &make<agui::TextField>(&this.theme.sliderValueField);
+    this.tooltipDelayValue->onConfirm(&this, [&this] { this.typedTooltipDelay(); });
+    this.tooltipDelayValue->onFocusLose(&this, [&this] { this.typedTooltipDelay(); });
+    agui::HorizontalFlow& row = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+    row << *this.tooltipDelay << agui::pusher << *this.tooltipDelayValue;
+    delay << row;
+    // Factorio lights up a slider's knob.
+    this.resettable.track(this.tooltipDelay->marker, [&this](const Settings& other) {
+      return this.settings.graphics.tooltipDelay != other.graphics.tooltipDelay;
+    });
+  }
+
+  this.vsync = &make<agui::CheckBox>(std::String("VSync"));
+  this.vsync->onCheckChange(&this, [&this](bool on) {
+    this.settings.graphics.vsync = on;
+    this.changed();
+  });
+  this.checkRow(this.section(content), *this.vsync,
+                "Wait for the monitor between frames: no tearing, and no more frames than it can show.");
+  this.resettable.track(*this.vsync, [&this](const Settings& other) { return this.settings.graphics.vsync != other.graphics.vsync; });
+
+  // --- the board ---
+  agui::Frame& board = this.section(content, "Board");
+  const auto check = [&this, &board](const char* name, bool Settings::Board::*field, const char* tip) {
+    agui::CheckBox& box = make<agui::CheckBox>(std::String(name));
+    box.onCheckChange(&this, [&this, field](bool on) {
+      this.settings.board.*field = on;
+      this.changed();
+    });
+    this.checkRow(board, box, tip);
+    this.resettable.track(box, [&this, field](const Settings& other) { return this.settings.board.*field != other.board.*field; });
+    this.boardChecks.emplace_back(&box, field);
+  };
+  check("Coordinates", &Settings::Board::coordinates, "Letters and numbers round the edge of the board.");
+  check("Move numbers", &Settings::Board::moveNumbers, "The move number on every stone, rather than a dot on the last one.");
+  check("Next moves", &Settings::Board::nextMoves, "Where the variations from the current move go, as faint stones.");
+  check("Numbers in the game tree", &Settings::Board::treeNumbers,
+        "Each move's number on its stone in the game tree, as CGoban shows it, rather than the bare stone.");
+  check("Navigation buttons", &Settings::Board::navigationButtons,
+        "Shows the Navigate, Moves and Variation UI sections.\nUnchecking saves UI space, as they use well known shortcuts.");
+  check("Position evaluation buttons", &Settings::Board::evaluationButtons,
+        "Shows the row for naming a position and saying how good it and its move are.\nA game that has any of "
+        "that shows it anyway.");
+
+  // --- files: an action, not a setting, so Reset leaves it be ---
+  {
+    agui::Frame& files = this.section(content);
+    files.setAtomicSearch();
+    agui::Button& associate = agui::button("Open them with this program", &this.window, std::move(onAssociate));
+    associate.style.setMinimalWidth(SETTING_BUTTON_PX);
+    agui::HorizontalFlow& row = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+    row << this.name("Open .sgf files", nullptr) << agui::pusher << associate;
+    files << row;
+    this.association = &agui::label("", &theme.dimLabel, agui::SingleLine::False);
+    this.association->style.setMaximalWidth(440);
+    files << *this.association;
+  }
+
+  agui::HorizontalFlow& strip = row();
+  strip.style.setHorizontallyStretchable(true);
+  // The subheader, and the reset button at its right end.
+  strip << agui::pusher << this.resettable.resetButton();
+  agui::Frame& subheader = make<agui::Frame>(agui::GuiDirection::Horizontal, &theme.subheaderFrame);
+  subheader << strip;
+
+  agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.insideShallowFrame);
+  panel << subheader << content;
+  this.window << panel;
+
+  // Search, in the title bar: what doesn't match is hidden, section by
+  // section and row by row, the way Factorio's settings windows search.
+  content.neverHideBySearch();
+  this.search = &make<SearchBar>(theme, this.window, [flow = &content](const std::String& text) {
+    flow->genericSearch(agui::LowercaseString(text));
+  });
+  this.search->keepSizeOf(panel);
+
+  // dialog_buttons_horizontal_flow: Back throws the changes away, and while
+  // the mouse is on it lights up what it would throw away; Confirm keeps them.
+  agui::Button& back = agui::button("Back", &this.window, std::move(onBack), &theme.backButton);
+  this.resettable.lightWhileHovered(back, [&this]() -> const Settings& { return this.openedWith; });
+  agui::HorizontalFlow& footer = row(8);
+  footer.style.setTopPadding(8);
+  footer.style.setHorizontallyStretchable(true);
+  footer << back;
+  footer << dragHandle(&theme.draggableSpace, &this.window);
+  footer << footerButton("Confirm", &this.window, std::move(onConfirm), &theme.forwardButton, 200);
+  this.window << footer;
+
+  this.refresh();
+}
+}  // namespace ui

@@ -1,0 +1,99 @@
+namespace agui
+{
+  class ProgressBarStyle : public Style
+  {
+  private:
+  public:
+    class OtherColor
+    {
+    public:
+      OtherColor(f64 valueLessThan, std::Optional<Color> color, ElementImageSet* bar)
+        : valueLessThan(valueLessThan)
+        , color(color)
+      {
+        if (bar)
+          this.bar.emplace(*bar);
+      }
+
+      f64 valueLessThan;
+      std::Optional<Color> color;
+      std::Optional<ElementImageSet> bar;
+    };
+
+    using OtherColors = std::Vector<OtherColor>;
+
+    ProgressBarStyle(const ProgressBarStyle* parent = nullptr)
+      : ProgressBarStyle(nullptr, parent)
+    {}
+
+    ProgressBarStyle(ProgressBar* relatedWidget, const ProgressBarStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ProgressBarStyle* getParent() const { return static_cast<const ProgressBarStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.barWidth.reset();
+      this.color.reset();
+      this.otherColors.reset();
+      this.bar.reset();
+      this.background.reset();
+      this.font = nullptr;
+      this.fontColor.reset();
+      this.filledFontColor.reset();
+      this.embedTextInBar.reset();
+      this.sideTextPadding.reset();
+    }
+
+    u32 getBarWidth() const { return this.getProperty(&ProgressBarStyle::barWidth); }
+    void setBarWidth(u32 barWidth) { this.setProperty(&ProgressBarStyle::barWidth, barWidth); }
+    const Color& getColor() const { return *this.getProperty(&ProgressBarStyle::color); }
+    void setColor(const Color& color) { this.color.reset(new Color(color)); }
+    const OtherColors& getOtherColors() const { return *this.getProperty(&ProgressBarStyle::otherColors); }
+    void setOtherColors(OtherColors&& otherColors) { this.otherColors.reset(new OtherColors(std::move(otherColors))); }
+    const ElementImageSet* getBar() const { return this.getProperty(&ProgressBarStyle::bar); }
+    void setBar(ElementImageSet* bar) { this.bar = std::makeUnique<ElementImageSet>(*bar); }
+    const ElementImageSet* getBackground() const { return this.getProperty(&ProgressBarStyle::background); }
+    void setBackground(ElementImageSet* background) { this.background = std::makeUnique<ElementImageSet>(*background); }
+    const Font* getFont() const { return this.getProperty(&ProgressBarStyle::font); }
+    void setFont(const Font* font) { this.setProperty(&ProgressBarStyle::font, font); }
+    const Color& getFontColor() const { return *this.getProperty(&ProgressBarStyle::fontColor); }
+    void setFontColor(const Color& fontColor) { this.fontColor.reset(new Color(fontColor)); }
+    const Color* getFilledFontColor() const { return this.getPropertyOptional(&ProgressBarStyle::filledFontColor); }
+    void setFilledFontColor(const Color& color) { this.filledFontColor.reset(new Color(color)); }
+    bool getEmbedTextInBar() const { return this.getProperty(&ProgressBarStyle::embedTextInBar); }
+    void setEmbedTextInBar(bool embedTextInBar) { this.setProperty(&ProgressBarStyle::embedTextInBar, embedTextInBar); }
+    i16 getSideTextPadding() const { return this.getProperty(&ProgressBarStyle::sideTextPadding); }
+    void setSideTextPadding(i16 sideTextPadding) { this.setProperty(&ProgressBarStyle::sideTextPadding, sideTextPadding); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.barWidth)
+        this.addStyleComment(result, "bar_width", toStringAsStd(*this.barWidth), this.propertyStatus(comparedWith, &ProgressBarStyle::barWidth));
+      if (this.color)
+        this.addStyleComment(result, "color", this.color->str(), this.propertyStatus(comparedWith, &ProgressBarStyle::color));
+      if (this.fontColor)
+        this.addStyleComment(result, "font_color", this.fontColor->str(), this.propertyStatus(comparedWith, &ProgressBarStyle::fontColor));
+      if (this.sideTextPadding)
+        this.addStyleComment(result, "side_text_padding", toStringAsStd(*this.sideTextPadding), this.propertyStatus(comparedWith, &ProgressBarStyle::sideTextPadding));
+    }
+
+  private:
+    std::Optional<u32> barWidth;
+    std::UniquePtr<Color> color;
+    std::UniquePtr<OtherColors> otherColors;
+    std::UniquePtr<ElementImageSet> bar;
+    std::UniquePtr<ElementImageSet> background;
+    const Font* font = nullptr;
+    std::UniquePtr<Color> fontColor;
+    std::UniquePtr<Color> filledFontColor;
+    std::Optional<bool> embedTextInBar;
+    std::Optional<i16> sideTextPadding;
+  };
+}

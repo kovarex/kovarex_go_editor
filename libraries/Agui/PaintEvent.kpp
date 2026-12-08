@@ -1,0 +1,26 @@
+namespace agui
+{
+  class PaintEvent final
+  {
+  public:
+    PaintEvent() = default;
+    ~PaintEvent() = default;
+
+    PaintEvent(bool enabled, Graphics* g)
+    {
+      this.enabled = enabled;
+      this.graphicsContext = g;
+    }
+
+    /** Although the widget itself may be enabled,
+     * if any of its parents are disabled, all the children are inherently disabled.
+     * @return Whether the widget should be drawn with an enabled or disabled look. */
+    bool isEnabled() const { return this.enabled; }
+    /** @return The graphics context used to call drawing methods. */
+    Graphics* graphics() const { return this.graphicsContext; }
+
+  private:
+    bool enabled = true;
+    Graphics* graphicsContext = nullptr;
+  };
+}

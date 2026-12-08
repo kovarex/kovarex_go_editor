@@ -1,0 +1,175 @@
+namespace agui
+{
+  /** Used for transforming mouse coordinates. */
+  class Transform
+  {
+    f32 m[4][4];
+  public:
+    Transform() { this.identity(); }
+
+    implicit Transform(f32 matrix[4][4])
+    {
+      for (i32 i = 0; i < 4; ++i)
+        for (i32 j = 0; j < 4; ++j)
+          this.m[i][j] = matrix[i][j];
+    }
+
+    void identity()
+    {
+      this.m[0][0] = 1;
+      this.m[0][1] = 0;
+      this.m[0][2] = 0;
+      this.m[0][3] = 0;
+
+      this.m[1][0] = 0;
+      this.m[1][1] = 1;
+      this.m[1][2] = 0;
+      this.m[1][3] = 0;
+
+      this.m[2][0] = 0;
+      this.m[2][1] = 0;
+      this.m[2][2] = 1;
+      this.m[2][3] = 0;
+
+      this.m[3][0] = 0;
+      this.m[3][1] = 0;
+      this.m[3][2] = 0;
+      this.m[3][3] = 1;
+    }
+
+    void invert()
+    {
+      f32 det, t;
+
+      det = this.m[0][0] * this.m[1][1] - this.m[1][0] * this.m[0][1];
+
+      t = this.m[3][0];
+      this.m[3][0] = (this.m[1][0] * this.m[3][1] - t * this.m[1][1]) / det;
+      this.m[3][1] = (t * this.m[0][1] - this.m[0][0] * this.m[3][1]) / det;
+
+      t = this.m[0][0];
+      this.m[0][0] = this.m[1][1] / det;
+      this.m[1][1] = t / det;
+
+      this.m[0][1] = -this.m[0][1] / det;
+      this.m[1][0] = -this.m[1][0] / det;
+    }
+
+    void compose(const Transform& other)
+    {
+      f32 tarr[4][4] = {
+        { (other.m[0][0] * this.m[0][0] + other.m[1][0] * this.m[0][1] + other.m[2][0] * this.m[0][2] + other.m[3][0] * this.m[0][3]), (other.m[0][1] * this.m[0][0] + other.m[1][1] * this.m[0][1] + other.m[2][1] * this.m[0][2] + other.m[3][1] * this.m[0][3]), (other.m[0][2] * this.m[0][0] + other.m[1][2] * this.m[0][1] + other.m[2][2] * this.m[0][2] + other.m[3][2] * this.m[0][3]), (other.m[0][3] * this.m[0][0] + other.m[1][3] * this.m[0][1] + other.m[2][3] * this.m[0][2] + other.m[3][3] * this.m[0][3]) },
+        { (other.m[0][0] * this.m[1][0] + other.m[1][0] * this.m[1][1] + other.m[2][0] * this.m[1][2] + other.m[3][0] * this.m[1][3]), (other.m[0][1] * this.m[1][0] + other.m[1][1] * this.m[1][1] + other.m[2][1] * this.m[1][2] + other.m[3][1] * this.m[1][3]), (other.m[0][2] * this.m[1][0] + other.m[1][2] * this.m[1][1] + other.m[2][2] * this.m[1][2] + other.m[3][2] * this.m[1][3]), (other.m[0][3] * this.m[1][0] + other.m[1][3] * this.m[1][1] + other.m[2][3] * this.m[1][2] + other.m[3][3] * this.m[1][3]) },
+        { (other.m[0][0] * this.m[2][0] + other.m[1][0] * this.m[2][1] + other.m[2][0] * this.m[2][2] + other.m[3][0] * this.m[2][3]), (other.m[0][1] * this.m[2][0] + other.m[1][1] * this.m[2][1] + other.m[2][1] * this.m[2][2] + other.m[3][1] * this.m[2][3]), (other.m[0][2] * this.m[2][0] + other.m[1][2] * this.m[2][1] + other.m[2][2] * this.m[2][2] + other.m[3][2] * this.m[2][3]), (other.m[0][3] * this.m[2][0] + other.m[1][3] * this.m[2][1] + other.m[2][3] * this.m[2][2] + other.m[3][3] * this.m[2][3]) },
+        { (other.m[0][0] * this.m[3][0] + other.m[1][0] * this.m[3][1] + other.m[2][0] * this.m[3][2] + other.m[3][0] * this.m[3][3]), (other.m[0][1] * this.m[3][0] + other.m[1][1] * this.m[3][1] + other.m[2][1] * this.m[3][2] + other.m[3][1] * this.m[3][3]), (other.m[0][2] * this.m[3][0] + other.m[1][2] * this.m[3][1] + other.m[2][2] * this.m[3][2] + other.m[3][2] * this.m[3][3]), (other.m[0][3] * this.m[3][0] + other.m[1][3] * this.m[3][1] + other.m[2][3] * this.m[3][2] + other.m[3][3] * this.m[3][3]) }
+      };
+
+      Transform tmp = Transform(tarr);
+      this = tmp;
+    }
+
+    void translate(f32 x, f32 y)
+    {
+      this.m[3][0] += x;
+      this.m[3][1] += y;
+    }
+
+    void translate(f32 x, f32 y, f32 z)
+    {
+      this.m[3][0] += x;
+      this.m[3][1] += y;
+      this.m[3][2] += z;
+    }
+
+    void rotate(f32 theta)
+    {
+      f32 c, s;
+      f32 t;
+
+      c = cosf(theta);
+      s = sinf(theta);
+
+      t = this.m[0][0];
+      this.m[0][0] = t * c - this.m[0][1] * s;
+      this.m[0][1] = t * s + this.m[0][1] * c;
+
+      t = this.m[1][0];
+      this.m[1][0] = t * c - this.m[1][1] * s;
+      this.m[1][1] = t * s + this.m[1][1] * c;
+
+      t = this.m[3][0];
+      this.m[3][0] = t * c - this.m[3][1] * s;
+      this.m[3][1] = t * s + this.m[3][1] * c;
+    }
+
+    void rotate(f32 x, f32 y, f32 z, f32 angle)
+    {
+      f32 s = std::sin(angle);
+      f32 c = std::cos(angle);
+      f32 cc = 1 - c;
+      Transform tmp;
+
+      tmp.m[0][0] = (cc * x * x) + c;
+      tmp.m[0][1] = (cc * x * y) + (z * s);
+      tmp.m[0][2] = (cc * x * z) - (y * s);
+      tmp.m[0][3] = 0;
+
+      tmp.m[1][0] = (cc * x * y) - (z * s);
+      tmp.m[1][1] = (cc * y * y) + c;
+      tmp.m[1][2] = (cc * z * y) + (x * s);
+      tmp.m[1][3] = 0;
+
+      tmp.m[2][0] = (cc * x * z) + (y * s);
+      tmp.m[2][1] = (cc * y * z) - (x * s);
+      tmp.m[2][2] = (cc * z * z) + c;
+      tmp.m[2][3] = 0;
+
+      tmp.m[3][0] = 0;
+      tmp.m[3][1] = 0;
+      tmp.m[3][2] = 0;
+      tmp.m[3][3] = 1;
+
+      this.compose(tmp);
+    }
+
+    void scale(f32 sx, f32 sy)
+    {
+      this.m[0][0] *= sx;
+      this.m[0][1] *= sy;
+
+      this.m[1][0] *= sx;
+      this.m[1][1] *= sy;
+
+      this.m[3][0] *= sx;
+      this.m[3][1] *= sy;
+    }
+
+    void scale(f32 sx, f32 sy, f32 sz)
+    {
+      this.m[0][0] *= sx;
+      this.m[0][1] *= sy;
+      this.m[0][2] *= sz;
+
+      this.m[1][0] *= sx;
+      this.m[1][1] *= sy;
+      this.m[1][2] *= sz;
+
+      this.m[2][0] *= sx;
+      this.m[2][1] *= sy;
+      this.m[2][2] *= sz;
+
+      this.m[3][0] *= sx;
+      this.m[3][1] *= sy;
+      this.m[3][2] *= sz;
+    }
+
+    void transformPoint(f32* x, f32* y)
+    {
+      f32 t;
+      t = *x;
+
+      *x = t * this.m[0][0] + *y * this.m[1][0] + this.m[3][0];
+      *y = t * this.m[0][1] + *y * this.m[1][1] + this.m[3][1];
+    }
+  };
+}

@@ -1,0 +1,119 @@
+// The Game info page: the root node's game information -- players, ranks,
+// result, date, event, rules and the rest SGF has room for -- as fields to
+// edit. Applied all at once, as one undo step.
+
+  // namespace agui
+
+namespace ui {
+class GameInfoPage : public agui::GenericTargetable {
+public:
+  GameInfoPage(Theme& theme, std::Function<void()> onApply, std::Function<void()> onBack)
+      : window(agui::GuiDirection::Vertical, "Game info")
+  {
+    this.window.setDragTarget(&this.window);
+
+    agui::HorizontalFlow& columns = row(24);
+    columns.style.setVerticalAlign(agui::VerticalAlign::Top);
+    for (const auto* side : { &LEFT, &RIGHT }) {
+      agui::VerticalFlow& fieldColumn = column(4);
+      for (const Field& f : *side) {
+        agui::TextField& field = make<agui::TextField>();
+        field.style.setMinimalWidth(FIELD_W);
+        field.style.setMaximalWidth(FIELD_W);
+        if (f.tip) field.setToolTip(f.tip);
+        // Enter in a field is Apply, as in any dialog.
+        field.onConfirm(&this, onApply);
+        fieldColumn << namedRow(f.name, field, NAME_W);
+        this.fields.emplace_back(f.id, &field);
+      }
+      columns << fieldColumn;
+    }
+
+    agui::VerticalFlow& content = column();
+    content << columns;
+    content << agui::label("Game comment", &theme.headingLabel);
+    this.gameComment = &make<agui::TextBox>();
+    this.gameComment->setWordWrap(true);
+    this.gameComment->setHScrollPolicy(agui::ScrollPolicy::Never);
+    this.gameComment->setVScrollPolicy(agui::ScrollPolicy::Auto);
+    this.gameComment->style.setMinimalWidth(2 * (NAME_W + FIELD_W) + 36);
+    this.gameComment->style.setMinimalHeight(80);
+    this.gameComment->style.setMaximalHeight(80);
+    content << *this.gameComment;
+
+    agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.insideShallowFrameWithPadding);
+    panel << content;
+    this.window << panel;
+
+    agui::HorizontalFlow& footer = row(8);
+    footer.style.setTopPadding(8);
+    footer.style.setHorizontallyStretchable(true);
+    footer << agui::button("Back", &this.window, std::move(onBack), &theme.backButton);
+    footer << dragHandle(&theme.draggableSpace, &this.window);
+    footer << footerButton("Apply", &this.window, std::move(onApply), &theme.forwardButton, 160);
+    this.window << footer;
+  }
+
+  agui::Window& root() { return this.window; }
+
+  // Fills the fields from a game's root.
+  void load(const sgf::Node& root)
+  {
+    for (auto& [id, field] : this.fields) field->setText(root.get(id));
+    this.gameComment->setText(root.get("GC"));
+  }
+
+  // Every property the page edits, with what its field says now. Empty
+  // values mean "take the property out".
+  std::Vector<std::Pair<std::String, std::String>> values() const
+  {
+    std::Vector<std::Pair<std::String, std::String>> result;
+    for (const auto& [id, field] : this.fields) result.emplace_back(id, field->getText());
+    result.emplace_back("GC", this.gameComment->getText());
+    return result;
+  }
+
+private:
+  agui::Window window;
+
+  std::Vector<std::Pair<std::String, agui::TextField*>> fields;
+  agui::TextBox* gameComment = nullptr;
+};
+}  // namespace ui
+
+private constexpr i32 NAME_W  = 112;
+private constexpr i32 FIELD_W = 212;
+
+private struct Field {
+  const char* id;
+  const char* name;
+  const char* tip;
+};
+
+// Two columns of them: the game on the left, where it came from on the right.
+private constexpr Field LEFT[] = {
+  { "PB", "Black", nullptr },
+  { "BR", "Black's rank", "Like 5d, 2k or 9p" },
+  { "BT", "Black's team", nullptr },
+  { "PW", "White", nullptr },
+  { "WR", "White's rank", nullptr },
+  { "WT", "White's team", nullptr },
+  { "RE", "Result", "Like B+R, W+3.5, B+T, 0 for a draw, Void, or ?" },
+  { "KM", "Komi", nullptr },
+  { "HA", "Handicap", "The number of handicap stones. The stones themselves are set up on the board." },
+  { "RU", "Rules", "Japanese, Chinese, AGA, GOE, NZ..." },
+  { "TM", "Time (seconds)", "Main time per player, in seconds" },
+};
+private constexpr Field RIGHT[] = {
+  { "OT", "Overtime", "Like 5x30 byo-yomi" },
+  { "DT", "Date", "YYYY-MM-DD" },
+  { "EV", "Event", nullptr },
+  { "RO", "Round", nullptr },
+  { "PC", "Place", nullptr },
+  { "GN", "Game name", nullptr },
+  { "ON", "Opening", nullptr },
+  { "SO", "Source", nullptr },
+  { "AN", "Annotator", nullptr },
+  { "US", "Entered by", nullptr },
+  { "CP", "Copyright", nullptr },
+};

@@ -1,0 +1,49 @@
+namespace agui
+{
+  class DropDownStyle : public Style
+  {
+  public:
+    DropDownStyle(const DropDownStyle* parent = nullptr)
+      : DropDownStyle(nullptr, parent)
+    {}
+
+    DropDownStyle(DropDown* relatedWidget, const DropDownStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const DropDownStyle* getParent() const { return static_cast<const DropDownStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.buttonStyle.reset();
+      this.icon = nullptr;
+      this.openedSound = nullptr;
+      this.listBoxStyle.reset();
+      this.selectorAndTitleSpacing.reset();
+    }
+
+    const Font* getFont() const { return this.getButtonStyle()->getFont(); }
+    const ButtonStyle* getButtonStyle() const { return this.getProperty(&DropDownStyle::buttonStyle); }
+    ButtonStyle* initButtonStyle() { return this.initProperty(&DropDownStyle::buttonStyle); }
+    const Image* getIcon() const { return this.getProperty(&DropDownStyle::icon); }
+    void setIcon(const Image* icon) { this.icon = icon; }
+    const ListBoxStyle* getListBoxStyle() const { return this.getProperty(&DropDownStyle::listBoxStyle); }
+    ListBoxStyle* initListBoxStyle() { return this.initProperty(&DropDownStyle::listBoxStyle); }
+    i16 getSelectorAndTitleSpacing() const { return this.getProperty(&DropDownStyle::selectorAndTitleSpacing); }
+    void setSelectorAndTitleSpacing(i16 selectorAndTitleSpacing) { this.setProperty(&DropDownStyle::selectorAndTitleSpacing, selectorAndTitleSpacing); }
+    const Sound* getOpenedSound() const { return this.getPropertyOptional(&DropDownStyle::openedSound); }
+    void setOpenedSound(const Sound* leftClickSound) { this.openedSound = leftClickSound; }
+    void setOpenedSound(nullptr_t) { this.openedSound = &EmptySound::instance; }
+
+  private:
+    std::UniquePtr<ButtonStyle> buttonStyle;
+    const Image* icon = nullptr;
+    const Sound* openedSound = nullptr;
+    std::UniquePtr<ListBoxStyle> listBoxStyle;
+    std::Optional<i16> selectorAndTitleSpacing;
+  };
+}

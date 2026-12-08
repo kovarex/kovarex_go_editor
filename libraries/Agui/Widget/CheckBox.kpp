@@ -1,0 +1,93 @@
+namespace agui
+{
+  /** CheckBox that can be CHECKED, UNCHECKED, or INTERMEDIATE. */
+  class CheckBox : public ToggleButton
+  {
+  public:
+    using StyleType = CheckBoxStyle;
+
+    implicit CheckBox(const StyleType* parentStyle = &CheckBox::defaultStyle)
+      : style(&this, parentStyle)
+    {}
+    implicit CheckBox(std::String&& text, const StyleType* parentStyle = &CheckBox::defaultStyle)
+      : ToggleButton(std::move(text))
+      , style(&this, parentStyle)
+    {}
+    virtual ~CheckBox(void) {}
+
+  protected:
+    virtual void drawItem(const PaintEvent& paintEvent, const  Rectangle& rectangle) const override
+    {
+      if (const Image* mark = this.getMark())
+        paintEvent.graphics()->drawScaledImage(mark,
+                                               Point(rectangle.getLeft(), rectangle.getTop()),
+                                               Dimension(mark->getWidth() * Gui::instance->scale, mark->getHeight() * Gui::instance->scale));
+    }
+
+    virtual const ElementImageSet* getBackgroundGraphicalSet() const override
+    {
+      if (!this.isEnabled())
+        return this.style.getDisabledGraphicalSet();
+
+      switch (this.getClickStateForRendering())
+      {
+        case ClickState::DEFAULT: return this.isChecked() ? this.style.getSelectedGraphicalSet() : this.style.getDefaultGraphicalSet();
+        case ClickState::HOVERED: return this.isChecked() ? this.style.getSelectedHoveredGraphicalSet() : this.style.getHoveredGraphicalSet();
+        case ClickState::CLICKED: return this.isChecked() ? this.style.getSelectedClickedGraphicalSet() : this.style.getClickedGraphicalSet();
+      }
+
+      abort();
+    }
+
+    const Image* getMark() const
+    {
+      switch (this.getCheckedState())
+      {
+        case CheckedState::CHECKED:
+          if (this.isEnabled())
+            return this.style.getCheckmark();
+          return this.style.getDisabledCheckmark();
+        case CheckedState::INTERMEDIATE:
+          return this.style.getIntermediateMark();
+        case CheckedState::UNCHECKED:
+      }
+
+      return nullptr;
+    }
+
+    virtual Dimension getDimension() const override
+    {
+      if (const Image* mark = this.getMark())
+        return mark->getDimension();
+      return this.style.getCheckmark()->getDimension();
+    }
+
+    // for passing style from children
+    virtual const Font* getFont() const override { return this.style.getFont();  }
+
+    virtual const Color& getFontColor() const override
+    {
+      return this.isEnabled() ? this.style.getFontColor() : this.style.getDisabledFontColor();
+    }
+
+    virtual HorizontalAlign getHorizontalAlign() const override { return this.style.getHorizontalAlign(); }
+    virtual VerticalAlign getVerticalAlign() const override { return this.style.getVerticalAlign(); }
+    virtual u32 getTextPadding() const override { return this.style.getTextPadding(); }
+
+    virtual bool genericSearch(const LowercaseString& filter) override
+    {
+      return this.setShownBySearch(StringMatcher::matchesSearchPattern(this.getText(), filter) != StringMatcherResult::NoMatch);
+    }
+
+  public:
+    virtual Style* getStyle() override { return &this.style; }
+
+    static StyleType defaultStyle;
+    StyleType style;
+  };
+}
+
+namespace agui
+{
+  CheckBox::StyleType CheckBox::defaultStyle;
+}

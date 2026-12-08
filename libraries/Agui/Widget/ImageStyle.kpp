@@ -1,0 +1,50 @@
+namespace agui
+{
+  class ImageStyle : public Style
+  {
+  public:
+    ImageStyle(const ImageStyle* parent = nullptr)
+      : ImageStyle(nullptr, parent)
+    {}
+
+    ImageStyle(ImageWidget* relatedWidget, const ImageStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ImageStyle* getParent() const { return static_cast<const ImageStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.graphicalSet && this.parent)
+        this.addStyleComment(result, "graphical_set", "redefined", this.propertyStatus(comparedWith, &ImageStyle::graphicalSet));
+      if (this.stretchImageToWidgetSize)
+        this.addStyleComment(result, "stretch_image_to_widget_size", StringUtil::boolToString(*this.stretchImageToWidgetSize), this.propertyStatus(comparedWith, &ImageStyle::stretchImageToWidgetSize));
+      if (this.invertColorsOfPictureWhenHoveredOrToggled && (*this.invertColorsOfPictureWhenHoveredOrToggled || this.parent))
+        this.addStyleComment(result, "invert_color_of_picture_when_hovered_or_toggled", toStringAsStd(*this.invertColorsOfPictureWhenHoveredOrToggled), this.propertyStatus(comparedWith, &ImageStyle::invertColorsOfPictureWhenHoveredOrToggled));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.graphicalSet.reset();
+      this.stretchImageToWidgetSize.reset();
+      this.invertColorsOfPictureWhenHoveredOrToggled.reset();
+    }
+
+    const ElementImageSet* getGraphicalSet() const { return this.getProperty(&ImageStyle::graphicalSet); }
+    void setGraphicalSet(ElementImageSet* graphicalSet) { this.graphicalSet.reset(new ElementImageSet(*graphicalSet)); }
+    bool getStretchImageToWidgetSize() const { return this.getProperty(&ImageStyle::stretchImageToWidgetSize); }
+    void setStretchImageToWidgetSize(const bool& stretchImageToWidgetSize) { this.stretchImageToWidgetSize = stretchImageToWidgetSize; }
+    bool getInvertColorsOfPictureWhenHoveredOrToggled() const { return this.getProperty(&ImageStyle::invertColorsOfPictureWhenHoveredOrToggled); }
+    void setInvertColorsOfPictureWhenHoveredOrToggled(bool invertColorsOfPictureWhenHoveredOrToggled) { this.invertColorsOfPictureWhenHoveredOrToggled = invertColorsOfPictureWhenHoveredOrToggled; }
+
+  private:
+    std::UniquePtr<ElementImageSet> graphicalSet;
+    std::Optional<bool> stretchImageToWidgetSize;
+    std::Optional<bool> invertColorsOfPictureWhenHoveredOrToggled;
+  };
+}

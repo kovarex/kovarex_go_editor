@@ -1,0 +1,101 @@
+suite UnsavedChanges
+{
+  using PageOfTestUnsavedChanges = ui::Pages::Page;
+  namespace fsOfTestUnsavedChanges = std::filesystem;
+
+  // A move played, then New game's Start: which asks first.
+  void startOverAModifiedGame(TestScenarioGui& scenario)
+  {
+    scenario.clickPoint(3, 3);
+    scenario.clickSelectText("New");
+    scenario.clickSelectText("Start", scenario.pages().newGame.root());
+    require(scenario.pageOpen(PageOfTestUnsavedChanges::Confirm));
+  }
+
+  test NoQuestionWithoutChanges
+  {
+    TestScenarioGui scenario;
+    const Game* before = &scenario.game();
+    scenario.clickSelectText("New");
+    scenario.clickSelectText("Start", scenario.pages().newGame.root());
+    require(!scenario.pages().isOpen());
+    require(&scenario.game() != before);
+  }
+
+  test Cancel
+  {
+    TestScenarioGui scenario;
+    startOverAModifiedGame(scenario);
+    scenario.clickSelectText("Cancel", scenario.pages().confirm.root());
+
+    require(!scenario.pages().isOpen());
+    require(scenario.stone(3, 3) == Stone::Black);
+    require(scenario.game().modified());
+  }
+
+  test EscapeCancels
+  {
+    TestScenarioGui scenario;
+    startOverAModifiedGame(scenario);
+    scenario.pressEscape();
+
+    require(!scenario.pages().isOpen());
+    require(scenario.stone(3, 3) == Stone::Black);
+  }
+
+  test DontSave
+  {
+    TestScenarioGui scenario;
+    startOverAModifiedGame(scenario);
+    scenario.clickSelectText("Don't save", scenario.pages().confirm.root());
+
+    require(!scenario.pages().isOpen());
+    require(scenario.stone(3, 3) == Stone::None);
+    require(!scenario.game().modified());
+    require(fsOfTestUnsavedChanges::is_empty(TestScenarioGui::folder()));
+  }
+
+  test SaveUntitledAsksForANameAndThenGoesOn
+  {
+    TestScenarioGui scenario;
+    startOverAModifiedGame(scenario);
+    scenario.clickSelectText("Save", scenario.pages().confirm.root());
+    require(scenario.pageOpen(PageOfTestUnsavedChanges::Files));
+    scenario.fillField(scenario.pages().files.root(), "File name", "kept.sgf");
+    scenario.pressEnter();
+
+    require(!scenario.pages().isOpen());
+    require(ReadFile(TestScenarioGui::folder() / "kept.sgf").find(";B[dd]") != std::String::npos);
+    // And the new game started.
+    require(scenario.stone(3, 3) == Stone::None);
+    require(scenario.app().file().empty());
+  }
+
+  test SaveNamedSavesAndGoesOn
+  {
+    TestScenarioGui scenario;
+    scenario.clickSelectText("Save as");
+    scenario.fillField(scenario.pages().files.root(), "File name", "named.sgf");
+    scenario.pressEnter();
+
+    startOverAModifiedGame(scenario);
+    scenario.clickSelectText("Save", scenario.pages().confirm.root());
+    require(!scenario.pages().isOpen());
+    require(ReadFile(TestScenarioGui::folder() / "named.sgf").find(";B[dd]") != std::String::npos);
+    require(scenario.stone(3, 3) == Stone::None);
+  }
+
+  test OpeningAsksToo
+  {
+    TestScenarioGui scenario;
+    WriteFile(TestScenarioGui::folder() / "other.sgf", "(;GM[1]FF[4]SZ[19]PB[Other])");
+    scenario.clickPoint(3, 3);
+    scenario.clickSelectText("Open");
+    scenario.fillField(scenario.pages().files.root(), "File name", "other.sgf");
+    scenario.pressEnter();
+    require(scenario.pageOpen(PageOfTestUnsavedChanges::Confirm));
+    scenario.clickSelectText("Don't save", scenario.pages().confirm.root());
+
+    require(scenario.game().root().get("PB") == "Other");
+  }
+}

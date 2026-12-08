@@ -1,0 +1,120 @@
+namespace agui
+{
+  class ButtonStyle : public StyleWithClickableGraphicalSet
+  {
+  public:
+    ButtonStyle(const ButtonStyle* parent = nullptr)
+      : ButtonStyle(nullptr, parent)
+    {}
+
+    ButtonStyle(Button* relatedWidget, const ButtonStyle* parent = nullptr)
+      : StyleWithClickableGraphicalSet(relatedWidget, parent)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ButtonStyle* getParent() const { return static_cast<const ButtonStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.font)
+        this.addStyleComment(result, "font", std::String(this.font->getFontName()), this.propertyStatus(comparedWith, &ButtonStyle::font));
+      if (this.defaultFontColor)
+        this.addStyleComment(result, "default_font_color", this.defaultFontColor->str(), this.propertyStatus(comparedWith, &ButtonStyle::defaultFontColor));
+      if (this.hoveredFontColor)
+        this.addStyleComment(result, "hovered_font_color", this.hoveredFontColor->str(), this.propertyStatus(comparedWith, &ButtonStyle::hoveredFontColor));
+      if (this.clickedFontColor)
+        this.addStyleComment(result, "clicked_font_color", this.clickedFontColor->str(), this.propertyStatus(comparedWith, &ButtonStyle::clickedFontColor));
+      if (this.disabledFontColor)
+        this.addStyleComment(result, "disabled_font_color", this.disabledFontColor->str(), this.propertyStatus(comparedWith, &ButtonStyle::disabledFontColor));
+      if (this.strikethroughColor)
+        this.addStyleComment(result, "strikethrough_color", this.strikethroughColor->str(), this.propertyStatus(comparedWith, &ButtonStyle::strikethroughColor));
+      if (this.pieProgressColor)
+        this.addStyleComment(result, "pie_progress_color", this.pieProgressColor->str(), this.propertyStatus(comparedWith, &ButtonStyle::pieProgressColor));
+      if (this.clickedVerticalOffset)
+        this.addStyleComment(result, "clicked_vertical_offset", toStringAsStd(*this.clickedVerticalOffset), this.propertyStatus(comparedWith, &ButtonStyle::clickedVerticalOffset));
+      if (this.drawShadowUnderPicture && (*this.drawShadowUnderPicture || this.parent))
+        this.addStyleComment(result, "draw_shadow_under_picture", toStringAsStd(*this.drawShadowUnderPicture), this.propertyStatus(comparedWith, &ButtonStyle::drawShadowUnderPicture));
+      if (this.drawGrayscalePicture && (*this.drawGrayscalePicture || this.parent))
+        this.addStyleComment(result, "draw_grayscale_picture", toStringAsStd(*this.drawGrayscalePicture), this.propertyStatus(comparedWith, &ButtonStyle::drawGrayscalePicture));
+      if (this.invertColorsOfPictureWhenHoveredOrToggled && (*this.invertColorsOfPictureWhenHoveredOrToggled || this.parent))
+        this.addStyleComment(result, "invert_color_of_picture_when_hovered_or_toggled", toStringAsStd(*this.invertColorsOfPictureWhenHoveredOrToggled), this.propertyStatus(comparedWith, &ButtonStyle::invertColorsOfPictureWhenHoveredOrToggled));
+      if (this.invertColorsOfPictureWhenDisabled && (*this.invertColorsOfPictureWhenDisabled || this.parent))
+        this.addStyleComment(result, "invert_color_of_picture_when_disabled", toStringAsStd(*this.invertColorsOfPictureWhenDisabled), this.propertyStatus(comparedWith, &ButtonStyle::invertColorsOfPictureWhenDisabled));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.font = nullptr;
+      this.defaultFontColor.reset();
+      this.hoveredFontColor.reset();
+      this.clickedFontColor.reset();
+      this.disabledFontColor.reset();
+      this.selectedFontColor.reset();
+      this.selectedHoveredFontColor.reset();
+      this.selectedClickedFontColor.reset();
+      this.strikethroughColor.reset();
+      this.pieProgressColor.reset();
+      this.clickedVerticalOffset.reset();
+      this.drawShadowUnderPicture.reset();
+      this.drawGrayscalePicture.reset();
+      this.invertColorsOfPictureWhenHoveredOrToggled.reset();
+      this.invertColorsOfPictureWhenDisabled.reset();
+      this.iconHorizontalAlign.reset();
+    }
+
+    const Font* getFont() const { return this.getProperty(&ButtonStyle::font); }
+    void setFont(const Font* font) { this.setProperty(&ButtonStyle::font, font); }
+    const Color& getDefaultFontColor() const { return *this.getProperty(&ButtonStyle::defaultFontColor); }
+    void setDefaultFontColor(const Color& fontColor) { this.defaultFontColor.reset(new Color(fontColor)); }
+    const Color& getHoveredFontColor() const { return *this.getProperty(&ButtonStyle::hoveredFontColor); }
+    void setHoveredFontColor(const Color& hoveredFontColor) { this.hoveredFontColor.reset(new Color(hoveredFontColor)); }
+    const Color& getClickedFontColor() const { return *this.getProperty(&ButtonStyle::clickedFontColor); }
+    void setClickedFontColor(const Color& clickedFontColor) { this.clickedFontColor.reset(new Color(clickedFontColor)); }
+    const Color& getDisabledFontColor() const { return *this.getProperty(&ButtonStyle::disabledFontColor); }
+    void setDisabledFontColor(const Color& disabledFontColor) { this.disabledFontColor.reset(new Color(disabledFontColor)); }
+    const Color& getSelectedFontColor() const { return *this.getProperty(&ButtonStyle::selectedFontColor); }
+    void setSelectedFontColor(const Color& selectedFontColor) { this.selectedFontColor.reset(new Color(selectedFontColor)); }
+    const Color& getSelectedHoveredFontColor() const { return *this.getProperty(&ButtonStyle::selectedHoveredFontColor); }
+    void setSelectedHoveredFontColor(const Color& selectedHoveredFontColor) { this.selectedHoveredFontColor.reset(new Color(selectedHoveredFontColor)); }
+    const Color& getSelectedClickedFontColor() const { return *this.getProperty(&ButtonStyle::selectedClickedFontColor); }
+    void setSelectedClickedFontColor(const Color& selectedClickedFontColor) { this.selectedClickedFontColor.reset(new Color(selectedClickedFontColor)); }
+    const Color& getStrikethroughColor() const { return *this.getProperty(&ButtonStyle::strikethroughColor); }
+    void setStrikethroughColor(const Color& strikethroughColor) { this.strikethroughColor.reset(new Color(strikethroughColor)); }
+    const Color& getPieProgressColor() const { return *this.getProperty(&ButtonStyle::pieProgressColor); }
+    void setPieProgressColor(const Color& pieProgressColor) { this.pieProgressColor.reset(new Color(pieProgressColor)); }
+    i32 getClickedVerticalOffset() const { return this.getProperty(&ButtonStyle::clickedVerticalOffset); }
+    void setClickedVerticalOffset(i32 clickedLabelVerticalOffset) { this.clickedVerticalOffset = clickedLabelVerticalOffset; }
+    bool getDrawShadowUnderPicture() const { return this.getProperty(&ButtonStyle::drawShadowUnderPicture); }
+    void setDrawShadowUnderPicture(bool drawShadowUnderPicture) { this.drawShadowUnderPicture = drawShadowUnderPicture; }
+    bool getDrawGrayscalePicture() const { return this.getProperty(&ButtonStyle::drawGrayscalePicture); }
+    void setDrawGrayscalePicture(bool drawGrayscalePicture) { this.drawGrayscalePicture = drawGrayscalePicture; }
+    bool getInvertColorsOfPictureWhenHoveredOrToggled() const { return this.getProperty(&ButtonStyle::invertColorsOfPictureWhenHoveredOrToggled); }
+    void setInvertColorsOfPictureWhenHoveredOrToggled(bool invertColorsOfPictureWhenHoveredOrToggled) { this.invertColorsOfPictureWhenHoveredOrToggled = invertColorsOfPictureWhenHoveredOrToggled; }
+    bool getInvertColorsOfPictureWhenDisabled() const { return this.getProperty(&ButtonStyle::invertColorsOfPictureWhenDisabled); }
+    void setInvertColorsOfPictureWhenDisabled(bool invertColorsOfPictureWhenDisabled) { this.invertColorsOfPictureWhenDisabled = invertColorsOfPictureWhenDisabled; }
+    HorizontalAlign getIconHorizontalAlign() const { return this.getProperty(&ButtonStyle::iconHorizontalAlign); }
+    void setIconHorizontalAlign(HorizontalAlign iconHorizontalAlign) { this.iconHorizontalAlign = iconHorizontalAlign; }
+
+  private:
+    const Font* font = nullptr;
+    std::UniquePtr<Color> defaultFontColor;
+    std::UniquePtr<Color> hoveredFontColor;
+    std::UniquePtr<Color> clickedFontColor;
+    std::UniquePtr<Color> disabledFontColor;
+    std::UniquePtr<Color> selectedFontColor;
+    std::UniquePtr<Color> selectedHoveredFontColor;
+    std::UniquePtr<Color> selectedClickedFontColor;
+    std::UniquePtr<Color> strikethroughColor;
+    std::UniquePtr<Color> pieProgressColor;
+    std::Optional<i32> clickedVerticalOffset;
+    std::Optional<bool> drawShadowUnderPicture;
+    std::Optional<bool> drawGrayscalePicture;
+    std::Optional<bool> invertColorsOfPictureWhenHoveredOrToggled;
+    std::Optional<bool> invertColorsOfPictureWhenDisabled;
+    std::Optional<HorizontalAlign> iconHorizontalAlign;
+  };
+}

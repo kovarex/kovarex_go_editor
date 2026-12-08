@@ -1,0 +1,48 @@
+namespace agui
+{
+  class FlowStyle : public Style
+  {
+  public:
+    FlowStyle(const FlowStyle* parent = nullptr)
+      : FlowStyle(nullptr, parent)
+    {}
+
+    FlowStyle(Layout* relatedWidget, const FlowStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const FlowStyle* getParent() const { return static_cast<const FlowStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.horizontalSpacing)
+        this.addStyleComment(result, "horizontal_spacing", toStringAsStd(*this.horizontalSpacing), this.propertyStatus(comparedWith, &FlowStyle::horizontalSpacing));
+      if (this.verticalSpacing)
+        this.addStyleComment(result, "vertical_spacing", toStringAsStd(*this.verticalSpacing), this.propertyStatus(comparedWith, &FlowStyle::verticalSpacing));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.maxOnRow.reset();
+      this.horizontalSpacing.reset();
+      this.verticalSpacing.reset();
+    }
+
+    u32 getMaxOnRow() const { return this.getProperty(&FlowStyle::maxOnRow); }
+    void setMaxOnRow(u32 maxOnRow) { this.maxOnRow = maxOnRow;}
+    i32 getHorizontalSpacing() const { return this.getProperty(&FlowStyle::horizontalSpacing); }
+    void setHorizontalSpacing(i32 horizontalSpacing) { this.horizontalSpacing = horizontalSpacing; }
+    i32 getVerticalSpacing() const { return this.getProperty(&FlowStyle::verticalSpacing); }
+    void setVerticalSpacing(i32 verticalSpacing) { this.verticalSpacing = verticalSpacing; }
+
+  private:
+    std::Optional<u32> maxOnRow;
+    std::Optional<i32> horizontalSpacing;
+    std::Optional<i32> verticalSpacing;
+  };
+}

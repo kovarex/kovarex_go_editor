@@ -1,0 +1,28 @@
+namespace agui
+{
+  /** Used for the size / dimensions of widgets and other objects. */
+  class Dimension
+  {
+  public:
+    Dimension(i32 width, i32 height) : width(width), height(height) {}
+    Dimension() = default;
+
+    void set(i32 width, i32 height)
+    {
+      this.width = width;
+      this.height = height;
+    }
+
+    void set(f32 width, f32 height)
+    {
+      this.width = (i32)width;
+      this.height = (i32)height;
+    } /**< Floats will be interpreted as ints. */
+
+    std::String str() const { return std::toString("{", this.width, ", ", this.height, "}"); } /**< @return "{WIDTH,HEIGHT}". */
+    bool operator==(const Dimension& other) const = default;
+
+    i32 width = 0;
+    i32 height = 0;
+  };
+}

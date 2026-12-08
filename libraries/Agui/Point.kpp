@@ -1,0 +1,43 @@
+namespace agui
+{
+  /** Used for any integer Point / coordinate. */
+  class Point
+  {
+  public:
+    Point() = default;
+    Point(i32 x, i32 y)
+     : x(x)
+     , y(y)
+    {}
+    Point(const Point& a, const Point& b, i32 x, i32 y)
+      : x(a.x + b.x + x)
+      , y(a.y + b.y + y)
+    {}
+    std::String str() const { return std::toString("{", this.x, ", ", this.y, "}"); } // @return "{X,Y}"
+    bool operator==(const Point& point) const { return this.x == point.x && this.y == point.y; }
+    void operator+=(const Point& point) { this.x += point.x; this.y += point.y; }
+    Point operator+(const Dimension& size) const { return Point(this.x + size.width, this.y + size.height); }
+    Point operator+(const Point& point) const { return Point(this.x + point.x, this.y + point.y); }
+    Point operator-(const Point& point) const { return Point(this.x - point.x, this.y - point.y); }
+    Point operator/(f64 divider) const { return Point(i32(this.x / divider), i32(this.y / divider)); }
+    bool empty() const { return this.x == std::Limits<i32>::max(); }
+
+    f64 distance(const Point& other) const
+    {
+      const f64 deltaX = this.x - other.x;
+      const f64 deltaY = this.y - other.y;
+      return Math::sqrt(deltaX * deltaX + deltaY * deltaY);
+    }
+
+    void clampTo(Rectangle rectangle)
+    {
+      this.x = Math::clamp(this.x, rectangle.getLeft(), rectangle.getRight());
+      this.y = Math::clamp(this.y, rectangle.getTop(), rectangle.getBottom());
+    }
+
+    static Point emptyPoint() { return Point(std::Limits<i32>::max(), std::Limits<i32>::max()); }
+
+    i32 x = 0;
+    i32 y = 0;
+  };
+}

@@ -1,0 +1,56 @@
+// The Go editor, built by kpp (https://github.com/kovarex/kpp/blob/master/docs/build.md). In this folder: `kpp`
+// builds it in debug, `kpp release` in release, `kpp kovarex_go_editor --run` builds and starts it, and `kpp --test`
+// runs the tests (each opens the editor's own window: under xvfb-run where there is no screen).
+//
+// src/ is the editor, libraries/Agui its GUI library (Factorio's), tests/ its tests, all kpp. raylib
+// (libraries/raylib, 5.5: the window, input and drawing through GLFW and OpenGL 3.3) stays C, built by kpp as a C
+// library, and so do the files of resources/ that the executable carries (libraries/embedded, by C23's #embed).
+
+void build(Project& project)
+{
+  CLibrary& raylib = project.cLibrary("raylib");
+  for (std::StringView file : {"rcore.c", "rshapes.c", "rtextures.c", "rtext.c", "rmodels.c", "raudio.c", "utils.c", "rglfw.c"})
+    raylib.source(std::toString("libraries/raylib/", file));
+  raylib.include("libraries/raylib");
+  raylib.include("libraries/raylib/external/glfw/include");
+  // raylib's config leaves JPG out; the board's wood is one.
+  for (std::StringView define : {"PLATFORM_DESKTOP", "GRAPHICS_API_OPENGL_33", "SUPPORT_FILEFORMAT_JPG=1"})
+    raylib.define(define);
+  raylib.define("_CRT_SECURE_NO_WARNINGS", Platform::Windows);
+  // GLFW on X11, which every Linux desktop has, Wayland ones through XWayland.
+  raylib.define("_GLFW_X11", Platform::Linux);
+
+  CLibrary& embedded = project.cLibrary("embedded");
+  embedded.source("libraries/embedded");
+  // The executable's icon, which GLFW gives the window too.
+  embedded.resource("resources/goeditor.rc", Platform::Windows);
+
+  project.cInclude("libraries/raylib");
+  project.cInclude("libraries/raylib/external/glfw/include");
+  project.cInclude("libraries/embedded");
+  project.cInclude("libraries/imports");
+
+  Executable& editor = project.executable("kovarex_go_editor", {"src", "libraries/Agui"});
+
+  Executable& tests = project.executable("kovarex_go_editor_tests", {"src", "libraries/Agui", "tests"});
+  tests.config("tests", true); // kpp's test runner is its main
+  tests.exclude("src/main.kpp");
+
+  for (Executable* program : {&editor, &tests})
+  {
+    program->link("raylib");
+    program->link("embedded");
+    for (std::StringView library : {"opengl32", "gdi32", "winmm", "user32", "shell32", "kernel32", "advapi32", "ole32", "uuid", "ws2_32"})
+      program->systemLibrary(library, Platform::Windows);
+    for (std::StringView library : {"GL", "X11", "m", "dl", "rt", "pthread"})
+      program->systemLibrary(library, Platform::Linux);
+  }
+}
+
+void configure(Cell& cell)
+{
+  // A release build on Windows opens no console window; a debug one keeps it, for raylib's log.
+  if (cell.platform == Platform::Windows && cell.target.name == "kovarex_go_editor" && cell.configuration.name == "release")
+    for (std::StringView option : {"--subsystem", "windows"})
+      cell.target.argument(option);
+}

@@ -1,0 +1,107 @@
+// The keyboard and the mouse, as everything in the editor reads them. Normally
+// they are raylib's: these are its IsKeyDown(), GetCharPressed() and the rest.
+// A test plays the player instead, by handing in a SimulatedInput (see
+// tests/GuiControl.hpp): from then on the keys and buttons it holds down are
+// the only ones there are, the shortcuts and the Gui alike see them, and the
+// real keyboard and mouse are ignored.
+
+namespace input {
+// What a test says the player is doing. Frame to frame, as raylib keeps it: a
+// key is pressed in the first frame it is down, released in the first it is
+// up again. nextFrame() moves on to the next frame -- the App's frame does it
+// at its end, as EndDrawing() does for raylib.
+class SimulatedInput {
+public:
+  void setKeyDown(i32 key, bool down) { this.keys[usize(key)] = down; }
+
+  // The key, as pressed since last frame -- the order keys go in, which raylib
+  // also keeps -- and down until setKeyDown(key, false).
+  void pressKey(i32 key)
+  {
+    this.keys[usize(key)] = true;
+    this.pressed.push_back(key);
+  }
+
+  // Text typed, character by character: what GetCharPressed() gives.
+  void typeCharacter(i32 codepoint) { this.characters.push_back(codepoint); }
+  void setMousePosition(Vector2 position) { this.mouse = position; }
+  void setMouseButtonDown(i32 button, bool down) { this.buttons[usize(button)] = down; }
+  void setWheel(f32 move) { this.wheel = move; }
+
+  void nextFrame()
+  {
+    this.keysBefore    = this.keys;
+    this.buttonsBefore = this.buttons;
+    this.pressed.clear();
+    this.characters.clear();
+    this.wheel = 0;
+  }
+
+  bool    keyDown(i32 key) const { return this.keys[usize(key)]; }
+  bool    keyWasDown(i32 key) const { return this.keysBefore[usize(key)]; }
+  bool    buttonDown(i32 button) const { return this.buttons[usize(button)]; }
+  bool    buttonWasDown(i32 button) const { return this.buttonsBefore[usize(button)]; }
+  Vector2 mousePosition() const { return this.mouse; }
+  f32   wheelMove() const { return this.wheel; }
+
+  i32     takeKey()
+  {
+    if (this.pressed.empty()) return 0;
+    const i32 key = this.pressed.front();
+    this.pressed.pop_front();
+    return key;
+  }
+
+  i32     takeCharacter()
+  {
+    if (this.characters.empty()) return 0;
+    const i32 character = this.characters.front();
+    this.characters.pop_front();
+    return character;
+  }
+
+private:
+  static constexpr usize KEY_COUNT    = 512;  // raylib's MAX_KEYBOARD_KEYS
+  static constexpr usize BUTTON_COUNT = 8;    // and MAX_MOUSE_BUTTONS
+
+  std::Array<bool, KEY_COUNT>    keys{}, keysBefore{};
+  std::Array<bool, BUTTON_COUNT> buttons{}, buttonsBefore{};
+  std::Deque<i32>                pressed, characters;
+  Vector2                        mouse{ 0, 0 };
+  f32                          wheel = 0;
+};
+
+// Takes over from raylib's input until it is given nullptr again.
+// The frame is over: see SimulatedInput::nextFrame(). Does nothing without one.
+}  // namespace input
+
+private input::SimulatedInput* simulated = nullptr;
+namespace input {
+
+void Simulate(SimulatedInput* input) { simulated = input; }
+
+void NextFrame()
+{
+  if (simulated) simulated->nextFrame();
+}
+
+bool IsKeyDown(i32 key) { return simulated ? simulated->keyDown(key) : ::IsKeyDown(key); }
+bool IsKeyPressed(i32 key) { return simulated ? simulated->keyDown(key) && !simulated->keyWasDown(key) : ::IsKeyPressed(key); }
+bool IsKeyPressedRepeat(i32 key) { return simulated ? false : ::IsKeyPressedRepeat(key); }
+bool IsKeyReleased(i32 key) { return simulated ? !simulated->keyDown(key) && simulated->keyWasDown(key) : ::IsKeyReleased(key); }
+i32 GetKeyPressed() { return simulated ? simulated->takeKey() : ::GetKeyPressed(); }
+i32 GetCharPressed() { return simulated ? simulated->takeCharacter() : ::GetCharPressed(); }
+Vector2 GetMousePosition() { return simulated ? simulated->mousePosition() : ::GetMousePosition(); }
+
+bool IsMouseButtonPressed(i32 button)
+{
+  return simulated ? simulated->buttonDown(button) && !simulated->buttonWasDown(button) : ::IsMouseButtonPressed(button);
+}
+
+bool IsMouseButtonReleased(i32 button)
+{
+  return simulated ? !simulated->buttonDown(button) && simulated->buttonWasDown(button) : ::IsMouseButtonReleased(button);
+}
+
+f32 GetMouseWheelMove() { return simulated ? simulated->wheelMove() : ::GetMouseWheelMove(); }
+}  // namespace input

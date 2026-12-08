@@ -1,0 +1,204 @@
+// The middle of a session: everyone's messages go to the hub, and it sends
+// them on in one order, the same for all -- so when two people change the game
+// at once, everyone ends up with the same game: the one the hub saw last.
+//
+// It keeps the latest game and position for whoever joins next, and who is
+// in the session. It knows nothing of Go: the game is SGF text to it.
+//
+// The editor that hosts a session runs one, with itself in it as a member
+// reached by a function call rather than a connection; the relay runs one
+// for each room, with every member connected.
+
+namespace net {
+class Hub {
+public:
+  // `room` is what joiners give to come in -- a code on the relay, "" for a
+  // session hosted directly.
+  Hub(std::String room)
+      : name(std::move(room))
+  {}
+
+  // A member in the same program, told what happens through `deliver`. Returns
+  // its id, which say() takes.
+  u32 addLocal(std::String who, std::String identity, std::Function<void(std::StringView message)> deliver)
+  {
+    return this.add(std::move(who), std::move(identity), nullptr, std::move(deliver));
+  }
+
+  // What the local member says, as it would say it over a connection.
+  void say(u32 member, std::StringView message) { this.route(member, message); }
+
+  // Someone connected, whose Hello asked for this room with this name and
+  // identity. They are welcomed with the game as it is, and everyone told
+  // they are here.
+  u32 admit(std::UniquePtr<WebSocket> connection, std::String who, std::String identity)
+  {
+    return this.add(std::move(who), std::move(identity), std::move(connection), nullptr);
+  }
+
+  // Reads what the connected members have said, and passes it on. True if
+  // anything happened.
+  bool poll()
+  {
+    bool someoneLeft = false, busy = false;
+    for (usize i = 0; i < this.members.size(); ++i) {
+      Member& m = this.members[i];
+      if (!m.connection) continue;
+      std::Vector<std::String> messages;
+      const bool alive = m.connection->poll(messages);
+      const u32 id = m.who.id;
+      if (!messages.empty()) busy = true;
+      for (const std::String& message : messages) this.route(id, message);
+      if (!alive) {
+        // route() may have added to members; find them again rather than trust `m`.
+        std::eraseIf(this.members, [id](const Member& each) { return each.who.id == id; });
+        someoneLeft = true;
+        --i;
+      }
+    }
+    if (someoneLeft) this.announce();
+    return busy || someoneLeft;
+  }
+
+  const std::String& room() const { return this.name; }
+  bool               empty() const { return this.members.empty(); }
+  usize             size() const { return this.members.size(); }
+
+  // Member `id`, or null if they aren't here.
+  const Participant* who(u32 id) const
+  {
+    for (const Member& m : this.members) {
+      if (m.who.id == id) return &m.who;
+    }
+    return nullptr;
+  }
+
+  // What is said to everyone here, from nobody in particular.
+  void               tell(std::StringView message) { this.broadcast(message); }
+
+  // Messages the hub doesn't deal with itself -- Reachable -- go here, with
+  // who said them: to the relay, which does.
+  std::Function<void(u32 from, std::StringView message)> onOther;
+
+private:
+  struct Member {
+    Participant                                  who;
+    std::UniquePtr<WebSocket>                   connection;  // null for the local member
+    std::Function<void(std::StringView)>        deliver;
+  };
+
+  u32 add(std::String who, std::String identity, std::UniquePtr<WebSocket> connection,
+          std::Function<void(std::StringView)> deliver)
+  {
+    // The first colour nobody here has.
+    u8 colour = 0;
+    while (colour < COLOURS && std::anyOf(this.members.begin(), this.members.end(),
+                                          [colour](const Member& m) { return m.who.colour == colour; })) {
+      ++colour;
+    }
+    Member m;
+    m.who        = { this.nextId++, Clean(std::move(who)), u8(colour % COLOURS), CleanIdentity(std::move(identity)) };
+    m.connection = std::move(connection);
+    m.deliver    = std::move(deliver);
+    this.members.push_back(std::move(m));
+    Member& added = this.members.back();
+
+    Writer welcome(Type::Welcome);
+    welcome.u32(added.who.id).str(this.name).u32(u32(this.members.size()));
+    for (const Member& each : this.members) welcome.participant(each.who);
+    welcome.u8(this.state ? 1 : 0);
+    if (this.state) welcome.state(*this.state);
+    this.send(added, welcome.bytes());
+    this.announce();
+    return added.who.id;
+  }
+
+  void     route(u32 from, std::StringView message)
+  {
+    Reader in(message);
+    switch (in.type()) {
+    case Type::State: {
+      GameState s = in.state();
+      if (!in.ok()) return;
+      this.state = s;
+      // To everyone, whoever sent it included: the order the hub puts things in
+      // is the one everybody follows, their own edits among the rest.
+      this.broadcast(Writer(Type::State).u32(from).state(s).bytes());
+    }
+    case Type::Navigate: {
+      std::Vector<i32> path = in.path();
+      if (!in.ok()) return;
+      if (this.state) this.state->path = path;
+      this.broadcast(Writer(Type::Navigate).u32(from).path(path).bytes());
+    }
+    case Type::Stroke: {
+      // Drawn lines aren't part of the game, and the one drawing sees theirs
+      // already: only the others are told.
+      std::String relayed = Writer(Type::Stroke).u32(from).bytes();
+      relayed.append(message.substr(1));
+      this.broadcast(relayed, from);
+    }
+    case Type::Pair: {
+      // For one member only: a room key two people keep between them.
+      const u32    to  = in.u32();
+      const std::String key = in.str();
+      if (!in.ok() || to == from) return;
+      if (Member* target = this.find(to)) this.send(*target, Writer(Type::Pair).u32(from).str(key).bytes());
+    }
+    default:
+      if (this.onOther) this.onOther(from, message);
+    }
+  }
+
+  void     send(Member& to, std::StringView message)
+  {
+    if (to.connection) to.connection->send(message);
+    else if (to.deliver) to.deliver(message);
+  }
+
+  void     broadcast(std::StringView message, u32 except = 0)
+  {
+    for (Member& m : this.members) {
+      if (m.who.id != except) this.send(m, message);
+    }
+  }
+
+  void     announce()
+  {
+    Writer list(Type::Participants);
+    list.u32(u32(this.members.size()));
+    for (const Member& m : this.members) list.participant(m.who);
+    this.broadcast(list.bytes());
+  }
+
+  Member*  find(u32 id)
+  {
+    const auto it = std::findIf(this.members.begin(), this.members.end(), [id](const Member& m) { return m.who.id == id; });
+    return it == this.members.end() ? nullptr : &*it;
+  }
+
+  std::String              name;
+  std::Vector<Member>      members;
+  u32                 nextId = 1;
+  std::Optional<GameState> state;  // as the last State or Navigate left it
+};
+}  // namespace net
+
+// Colours are an index into the palette every editor has; this many of them.
+private constexpr u8 COLOURS = 8;
+
+// Names are shown on screen, and a hostile client could send anything.
+private std::String Clean(std::String name)
+{
+  if (name.size() > 32) name.resize(32);
+  std::eraseIf(name, [](char c) { return static_cast<u8>(c) < 32; });
+  return name.empty() ? std::String("Someone") : name;
+}
+
+// Identities are made of code letters; anything else is dropped.
+private std::String CleanIdentity(std::String identity)
+{
+  if (identity.size() > 32) identity.resize(32);
+  std::eraseIf(identity, [](char c) { return net::CODE_LETTERS.find(c) == std::StringView::npos; });
+  return identity;
+}

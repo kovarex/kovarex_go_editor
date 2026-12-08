@@ -1,0 +1,52 @@
+namespace agui
+{
+  class ActivityBarStyle : public Style
+  {
+  private:
+  public:
+    ActivityBarStyle(const ActivityBarStyle* parent = nullptr)
+      : ActivityBarStyle(nullptr, parent)
+    {}
+
+    ActivityBarStyle(ActivityBar* relatedWidget, const ActivityBarStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ActivityBarStyle* getParent() const { return static_cast<const ActivityBarStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.speed.reset();
+      this.barWidth.reset();
+      this.color.reset();
+      this.bar = nullptr;
+      this.barSizeRatio.reset();
+      this.background = nullptr;
+    }
+
+    f32 getSpeed() const { return this.getProperty(&ActivityBarStyle::speed); }
+    void setSpeed(f32 speed) { this.speed = speed; }
+    u32 getBarWidth() const { return this.getProperty(&ActivityBarStyle::barWidth); }
+    void setBarWidth(u32 barWidth) { this.setProperty(&ActivityBarStyle::barWidth, barWidth); }
+    const Color& getColor() { return *this.getProperty(&ActivityBarStyle::color); }
+    void setColor(const Color& color) { this.color.reset(new Color(color)); }
+    const ElementImageSet* getBar() { return this.getProperty(&ActivityBarStyle::bar); }
+    void setBar(const ElementImageSet* bar) { this.bar = bar; }
+    f32 getBarSizeRatio() const { return this.getProperty(&ActivityBarStyle::barSizeRatio); }
+    void setBarSizeRatio(f32 barSizeRatio) { this.barSizeRatio = barSizeRatio; }
+    const ElementImageSet* getBackground() { return this.getProperty(&ActivityBarStyle::background); }
+    void setBackground(const ElementImageSet *background) { this.background = background; }
+
+  private:
+    std::Optional<f32> speed; // percentage of total size
+    std::Optional<u32> barWidth;
+    std::UniquePtr<Color> color;
+    const ElementImageSet* bar = nullptr;
+    std::Optional<f32> barSizeRatio; // percentage of total size
+    const ElementImageSet* background = nullptr;
+  };
+}

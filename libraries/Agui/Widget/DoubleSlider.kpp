@@ -1,0 +1,363 @@
+namespace agui
+{
+  class DoubleSlider : public Slider
+  {
+  public:
+    enum class ActiveMarker
+    {
+      Low,
+      High,
+    };
+
+    implicit DoubleSlider(const DoubleSliderStyle* parentStyle = &DoubleSlider::defaultStyle)
+      : Slider(parentStyle ? parentStyle : &DoubleSlider::defaultStyle, ExternalMouseDragProcessing::True)
+      , highMarker(this.style.getHighButtonStyle())
+      , markerPositionOffset(this.highMarker.getWidth())
+    {
+      this.marker.onMouseDown(&this, [&this](const agui::MouseEvent&) { if (this.marker.isEnabled()) this.activeMarker = ActiveMarker::Low; });
+      this.marker.onMouseDrag(&this, [&this](const agui::MouseEvent& mouseEvent)
+      {
+        if (!this.shouldReactToEvent(mouseEvent))
+         return;
+        this.activeMarker = ActiveMarker::Low;
+        const f64 newValue = this.positionToValue(mouseEvent.getPosition().x + mouseEvent.getSourceWidget()->getLocation().x,
+                                                  0,
+                                                  this.markerPositionOffset);
+        const f64 finalValue = this.getFinalValue(newValue);
+        if (finalValue != this.getValue()) // Notched sliders don't always move even when "the mouse moved"
+          this.setValue(newValue, true);
+      });
+      this.highMarker.onMouseDrag(&this, [&this](const agui::MouseEvent& mouseEvent)
+      {
+        if (!this.shouldReactToEvent(mouseEvent))
+          return;
+        this.activeMarker = ActiveMarker::High;
+        const f64 newValue = this.positionToValue(mouseEvent.getPosition().x + mouseEvent.getSourceWidget()->getLocation().x,
+                                                  this.markerPositionOffset,
+                                                  0);
+        const f64 finalValue = this.getFinalValue(newValue);
+        if (finalValue != this.getHighValue()) // Notched sliders don't always move even when "the mouse moved"
+          this.setValue(newValue, true);
+      });
+      this.highMarker.onMouseDown(&this, [&this](const agui::MouseEvent&) { if (this.highMarker.isEnabled()) this.activeMarker = ActiveMarker::High; });
+      this.highMarker.onMouseEnter(&this, [&this](const agui::MouseEvent& mouseEvent)
+      {
+        // hovering button if the mouse came from this (the DoubleSlider) and it already has a tooltip
+        // this is to avoid having to wait for the mouse hover delay again when moving between a DoubleSlider and its button
+        if (mouseEvent.previous == &this && this.getToolTip())
+          this.highMarker.mouseHover(mouseEvent);
+      });
+
+      this.highMarker.setMouseLeaveState(TextButton::ClickState::CLICKED);
+      this.addPrivateChild(&this.highMarker);
+      this.highMarker.setFocusable(false);
+      this.highMarker.setTabable(false);
+      this.setHighValue(this.getMaxValue());
+    }
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      if (!this.shouldReactToEvent(mouseEvent))
+        return false;
+
+      // I only support disabling the low marker now
+      if (!this.marker.isEnabled())
+        this.activeMarker = ActiveMarker::High;
+
+      // will move the marker on which's side we are, if between, then the last active.
+      if (mouseEvent.getPosition().x <= this.marker.getLocation().x + this.marker.getWidth() && this.marker.isEnabled())
+        this.activeMarker = ActiveMarker::Low;
+      else if (mouseEvent.getPosition().x >= this.highMarker.getLocation().x)
+        this.activeMarker = ActiveMarker::High;
+
+      i32 leftOffset = 0;
+      i32 rightOffset = 0;
+      agui::Button* markerToMove = nullptr;
+      if (this.activeMarker == ActiveMarker::Low)
+      {
+        rightOffset = this.markerPositionOffset;
+        markerToMove = &this.marker;
+      }
+      else
+      {
+        leftOffset = this.markerPositionOffset;
+        markerToMove = &this.highMarker;
+      }
+
+      f64 newValue = this.positionToValue(mouseEvent.getPosition().x - this.getContentRectangle().getLeft(),
+                                          leftOffset,
+                                          rightOffset);
+      this.setValue(newValue, true);
+      if (this.getGui())
+      {
+        this.getGui()->startDragging(markerToMove);
+        markerToMove->mouseEnter(mouseEvent);
+        markerToMove->mouseHover(mouseEvent);
+      }
+      return true;
+    }
+
+    virtual bool mouseEnter(const MouseEvent& mouseEvent) override
+    {
+      super::mouseEnter(mouseEvent);
+
+      // hovering itself if the mouse came from the button that already has a tooltip
+      // this is to avoid having to wait for the mouse hover delay again when moving between a DoubleSlider and its button
+      if (mouseEvent.previous == &this.highMarker &&
+          this.highMarker.getToolTip())
+        this.mouseHover(mouseEvent);
+      return true;
+    }
+
+    virtual void onSizeChanged(Dimension originalSize) override
+    {
+      super::onSizeChanged(originalSize);
+      this.positionLowMarker(this.lastMarkerValue);
+      this.positionHighMarker(this.lastHighMarkerValue);
+    }
+
+    virtual void resizeToContentsRecursive() override
+    {
+      super::resizeToContentsRecursive();
+      this.markerPositionOffset = this.highMarker.getWidth();
+    }
+
+    virtual Widget* getGameControllerHoveredChildInternal() override { return nullptr; }
+
+    virtual Widget& setEnabled(bool value) override
+    {
+      super::setEnabled(value);
+      this.highMarker.setEnabled(value);
+      return this;
+    }
+
+    virtual void reapplySubStyles() override
+    {
+      super::reapplySubStyles();
+      this.highMarker.style.setParent(this.style.getHighButtonStyle());
+    }
+
+    virtual void setLowValueEnabled(bool value)
+    {
+      this.marker.setEnabled(value);
+      // If both markers are disabled, disable the whole slider widget
+      // Not calling super on purpose
+      Widget::setEnabled(this.highMarker.isEnabled() || value);
+    }
+
+    virtual void setHighValueEnabled(bool value)
+    {
+      this.highMarker.setEnabled(value);
+      // If both markers are disabled, disable the whole slider widget
+      // Not calling super on purpose
+      Widget::setEnabled(this.marker.isEnabled() || value);
+    }
+
+    virtual void setMinValue(f64 newMin) override
+    {
+      if (newMin > this.max)
+        throw Exception("Can't set min value to > max value.");
+      this.min = newMin;
+      if (newMin > this.getHighValue())
+        this.setHighValue(newMin);
+      if (newMin > this.getLowValue())
+        this.setLowValue(newMin);
+    }
+
+    virtual void setMaxValue(f64 newMax) override
+    {
+      if (newMax < this.min)
+        throw Exception("Can't set max value to < min value.");
+      this.max = newMax;
+      if (newMax < this.getLowValue())
+        this.setLowValue(newMax);
+      if (newMax < this.getHighValue())
+        this.setHighValue(newMax);
+    }
+
+    virtual void setDiscreteSlider(bool discreteSlider = true) override
+    {
+      bool enabled = discreteSlider && !this.discreteSlider;
+      super::setDiscreteSlider(discreteSlider);
+      if (enabled) // have the marker jump to position
+        this.positionHighMarker(this.highValue);
+    } // use discrete positions and notches
+
+    bool lowerMarkerIsOnCorrectPosition() const
+    {
+      return this.marker.getLocation().x == this.valueToPosition(this.value, 0, this.markerPositionOffset);
+    }
+
+    f64 getLowValue() const { return this.value; }
+    f64 getHighValue() const { return this.highValue; }
+    using IgnoreHighValue = NamedBool<class IgnoreHighValueTag>;
+
+    void setLowValue(f64 newLowValue, IgnoreHighValue ignoreHighValue = IgnoreHighValue::False, bool dispatchChange = false, bool updateSlider = true)
+    {
+      if (dispatchChange && !this.marker.isEnabled())
+        return;
+      ScopedSetter guard(this.activeMarker);
+
+      newLowValue = this.getFinalValue(newLowValue);
+
+      // first check that the value we want it to set to isn't higher than the high value
+      if (!ignoreHighValue && newLowValue > this.highValue)
+        if (!this.highMarker.isEnabled()) // can't push a disabled marker
+          newLowValue = this.highValue;
+        else
+        { // pushing high marker higher
+          this.activeMarker = ActiveMarker::High;
+          super::setValue(newLowValue, dispatchChange, updateSlider);
+        }
+
+      // now, when I know the finalValue isn't higher than the high value, I can set it
+      this.activeMarker = ActiveMarker::Low;
+      super::setValue(newLowValue, dispatchChange, updateSlider);
+    }
+
+    void setHighValue(f64 newHighValue, bool dispatchChange = false, bool updateSlider = true)
+    {
+      if (dispatchChange && !this.highMarker.isEnabled())
+        return;
+      ScopedSetter guard(this.activeMarker);
+
+      newHighValue = this.getFinalValue(newHighValue);
+
+      // first check that the value we want it to set to isn't lower than the low value
+      if (newHighValue < this.value)
+        if (!this.marker.isEnabled()) // can't push a disabled marker
+          newHighValue = this.value;
+        else
+        { // pushing low marker lower
+          this.activeMarker = ActiveMarker::Low;
+          super::setValue(newHighValue, dispatchChange, updateSlider);
+        }
+      // now, when I know the newHighValue isn't lower than the low value, I can set it
+      this.activeMarker = ActiveMarker::High;
+      super::setValue(newHighValue, dispatchChange, updateSlider);
+    }
+
+    ActiveMarker getActiveMarker() const { return this.activeMarker; }
+
+    virtual f64 getValue() const override
+    {
+      if (this.activeMarker == ActiveMarker::Low)
+        return this.getLowValue();
+      return this.getHighValue();
+    }
+
+    virtual void setValue(f64 value, bool dispatchChange = false, bool updateSlider = true) override
+    {
+      if (this.activeMarker == ActiveMarker::Low)
+        this.setLowValue(value, IgnoreHighValue::False, dispatchChange, updateSlider);
+      else
+        this.setHighValue(value, dispatchChange, updateSlider);
+    }
+
+  protected:
+    virtual void setValueRaw(f64 value) override
+    {
+      if (this.activeMarker == ActiveMarker::Low)
+        this.value = value;
+      else
+        this.highValue = value;
+    }
+
+    virtual f64 getLastMarkerValue() const override
+    {
+      if (this.activeMarker == ActiveMarker::Low)
+        return this.lastMarkerValue;
+      else
+        return this.lastHighMarkerValue;
+    }
+
+    virtual void setLastMarkerValue(f64 newValue) override
+    {
+      if (this.activeMarker == ActiveMarker::Low)
+        this.lastMarkerValue = newValue;
+      else
+        this.lastHighMarkerValue = newValue;
+    }
+
+    virtual void positionMarker(f64 value) override
+    {
+      if (this.activeMarker == ActiveMarker::Low)
+        this.positionLowMarker(value);
+      else
+        this.positionHighMarker(value);
+    }
+
+    virtual void positionLowMarker(f64 value)
+    {
+      i32 verticalCenter = this.getContentHeight() - this.highMarker.getHeight();
+      this.marker.setLocation(this.valueToPosition(value, 0, this.markerPositionOffset), verticalCenter);
+    }
+
+    virtual void positionHighMarker(f64 value)
+    {
+      i32 verticalCenter = this.getContentHeight() - this.highMarker.getHeight();
+      this.highMarker.setLocation(this.valueToPosition(value, this.markerPositionOffset, 0), verticalCenter);
+    }
+
+    virtual void drawMarkers(const agui::Point& absolutePosition, bool enabled, Graphics* graphicsContext) override
+    {
+      super::drawMarkers(absolutePosition, enabled, graphicsContext);
+      this.drawMarker(this.highMarker, absolutePosition, enabled, graphicsContext);
+    }
+
+    virtual void drawMarkersGlowAndShadow(const agui::Point& absolutePosition, bool enabled, Graphics* graphicsContext) override
+    {
+      super::drawMarkersGlowAndShadow(absolutePosition, enabled, graphicsContext);
+      this.drawMarkerGlowAndShadow(this.highMarker, absolutePosition, enabled, graphicsContext);
+    }
+
+    virtual bool shouldReactToEvent(const MouseEvent& mouseEvent) const override
+    {
+      if (mouseEvent.getSourceWidget() == &this.marker && !this.marker.isEnabled())
+        return false;
+      if (mouseEvent.getSourceWidget() == &this.highMarker && !this.highMarker.isEnabled())
+        return false;
+      return true;
+    }
+
+    virtual void drawBars(const PaintEvent& paintEvent, const agui::Point& absolutePosition, ElementImageSet::LayerType layerType, i32 barTop) override
+    {
+      i32 lowMarkerCenter = Slider::getMarkerCenter(this.marker);
+      i32 highMarkerCenter = Slider::getMarkerCenter(this.highMarker);
+      const ElementImageSet* emptyBar = this.isEnabled() ? this.style.getEmptyBar() : this.style.getEmptyBarDisabled();
+      i32 emptyBarTop = i32(barTop + (this.getContentHeight() - barTop - emptyBar->base.left->getHeight() * Gui::scale) / 2); // the empty bar can be thinner
+      i32 emptyBarHeight = emptyBar->base.left->getHeight();
+      // left, full part of the bar
+      emptyBar->getLayer(layerType).draw(paintEvent,
+                                         Rectangle(0, emptyBarTop, lowMarkerCenter, i32(emptyBarHeight * Gui::scale)),
+                                         absolutePosition);
+      // middle, full part of the bar
+      this.getFullBarElementImageSet()->getLayer(layerType).draw(paintEvent,
+                                                                 Rectangle(lowMarkerCenter, barTop, highMarkerCenter - lowMarkerCenter, this.getContentHeight() - barTop),
+                                                                 absolutePosition);
+      // right, empty bar
+      emptyBar->getLayer(layerType).draw(paintEvent,
+                                         Rectangle(highMarkerCenter, emptyBarTop, this.getContentWidth() - highMarkerCenter, i32(emptyBarHeight * Gui::scale)),
+                                         absolutePosition);
+    }
+
+    virtual i32 getExtraNotchCount() const override { return 1; }
+
+  public:
+    static DoubleSliderStyle defaultStyle;
+    Button highMarker;
+
+  private:
+    f64 highValue = 0;
+    f64 lastHighMarkerValue = 0; // for stability on resize
+    ActiveMarker activeMarker = ActiveMarker::Low; // basically a global variable for some operations to decide which marker to read/move
+    i32 markerPositionOffset = 0; // The top marker's scale is shifted by one marker width compared to the low marker; The bar is also wider by that.
+  };
+}
+
+namespace agui
+{
+  DoubleSliderStyle DoubleSlider::defaultStyle;
+}

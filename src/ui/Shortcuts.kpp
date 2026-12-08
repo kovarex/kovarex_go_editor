@@ -1,0 +1,111 @@
+// The keyboard shortcuts, read straight from the keyboard ahead of the Gui.
+//
+// A widget library hands keys to whichever widget has the focus, and that
+// is how shortcuts go missing in editors built on one: click a button, the
+// button has the focus, and the arrow keys now belong to it. So shortcuts
+// are not Gui events here at all. Each frame, before the Gui looks at the
+// keyboard, this reads it; a key that makes a shortcut is claimed, and the
+// Gui is never told it was pressed (see RaylibInput::setKeyFilter). Whatever
+// has the focus, a shortcut does the same thing.
+//
+// Which keys do what is the player's to choose (see Controls). The one
+// exception is a text box with the caret in it: there the plain keys are the
+// text's, and so are Ctrl with A, C, V and X, so only the other combinations
+// with Ctrl or Alt, the function keys and Esc -- which lets go of the text
+// box -- still work.
+
+namespace ui {
+class Shortcuts {
+public:
+  // Reads this frame's key presses. `typing` means a text box has the caret;
+  // `dialog` that a page is up over the editor, where only Esc (Cancel), the
+  // search and the interface scale apply.
+  std::Vector<Command> poll(const Bindings& bindings, bool typing, bool dialog)
+  {
+    this.taken.clear();
+    const std::Vector<i32> queued = PressedSinceLastFrame();
+    std::Vector<Command> commands;
+
+    const std::Vector<Control>& controls = AllControls();
+    for (usize i = 0; i < controls.size() && i < bindings.keys.size(); ++i) {
+      const Control& control = controls[i];
+      for (const KeyCombo& combo : { bindings.keys[i].primary, bindings.keys[i].alternative }) {
+        if (!combo.isSet() || Held(combo.key, queued) != combo) continue;
+        // Alt+F4 is Windows', whatever is bound to it.
+        if (combo.alt && combo.key == KEY_F4) continue;
+
+        const bool pressed = input::IsKeyPressed(combo.key) || std::find(queued.begin(), queued.end(), combo.key) != queued.end() ||
+                             (control.repeats && input::IsKeyPressedRepeat(combo.key));
+        if (!pressed) continue;
+        // A key two controls share goes to the first.
+        if (this.claimed(combo.key)) continue;
+
+        if (typing && !TextBoxLetsGo(combo)) continue;
+        const bool onPages = control.command == Command::Cancel || control.command == Command::FocusSearch ||
+                             control.command == Command::ScaleUp || control.command == Command::ScaleDown ||
+                             control.command == Command::ScaleAutomatic;
+        if (dialog && !onPages) continue;
+
+        commands.push_back(control.command);
+        this.taken.push_back(combo.key);
+        break;
+      }
+    }
+    // Esc stays the Gui's as well: a drop-down that is open closes on it.
+    std::erase(this.taken, KEY_ESCAPE);
+    return commands;
+  }
+
+  // For the Controls page, waiting for the keys to bind: the first key
+  // pressed this frame that can be bound, with the modifiers held with it,
+  // or nothing. The key is claimed, so nothing else sees it.
+  std::Optional<KeyCombo> capture()
+  {
+    this.taken.clear();
+    // All of the queue is taken, so keys pressed while waiting don't turn up later.
+    const std::Vector<i32> queued = PressedSinceLastFrame();
+    const auto key = std::findIf(queued.begin(), queued.end(), IsBindable);
+    if (key == queued.end()) return std::nullopt;
+    this.taken.push_back(*key);
+    return Held(*key, queued);
+  }
+
+  // Whether the Gui should be kept from seeing this raylib key this frame.
+  bool claimed(i32 key) const { return std::find(this.taken.begin(), this.taken.end(), key) != this.taken.end(); }
+
+private:
+  std::Vector<i32> taken;
+};
+}  // namespace ui
+
+// The keys pressed since last frame, from raylib's queue of them. A key
+// pressed and let go again between two frames is in it, though
+// input::IsKeyPressed() never saw it down -- a quick tap, or a key sent by a
+// program -- and so is the modifier held along with it.
+private std::Vector<i32> PressedSinceLastFrame()
+{
+  std::Vector<i32> keys;
+  for (i32 key = input::GetKeyPressed(); key != 0; key = input::GetKeyPressed()) keys.push_back(key);
+  return keys;
+}
+
+// `key` with the modifiers down with it: down now, or pressed since last frame.
+private ui::KeyCombo Held(i32 key, const std::Vector<i32>& pressed)
+{
+  const auto down = [&pressed](i32 a, i32 b) {
+    return input::IsKeyDown(a) || input::IsKeyDown(b) || std::find(pressed.begin(), pressed.end(), a) != pressed.end() ||
+           std::find(pressed.begin(), pressed.end(), b) != pressed.end();
+  };
+  return { key, down(KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL), down(KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT),
+           down(KEY_LEFT_ALT, KEY_RIGHT_ALT) };
+}
+
+// Whether a text box with the caret in it leaves `combo` to the shortcuts.
+private bool TextBoxLetsGo(const ui::KeyCombo& combo)
+{
+  if (combo.key == KEY_ESCAPE || (combo.key >= KEY_F1 && combo.key <= KEY_F12)) return true;
+  if (combo.alt) return true;
+  if (!combo.ctrl) return false;
+  // Select all, and the text's own cut, copy and paste.
+  return combo.key != KEY_A && combo.key != KEY_C && combo.key != KEY_V && combo.key != KEY_X && combo.key != KEY_INSERT;
+}

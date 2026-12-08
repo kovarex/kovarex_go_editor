@@ -1,0 +1,12 @@
+namespace agui
+{
+  enum class GameControllerInteraction : u8
+  {
+    //Game controller will always hover this widget regardless of type or state, including when disabled
+    Always = 0,
+    //Hover according to the widget type and implementation
+    Normal = 1,
+    //Never hover this widget with a game controller
+    Never = 2
+  };
+}

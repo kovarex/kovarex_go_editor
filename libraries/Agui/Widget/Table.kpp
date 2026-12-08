@@ -1,0 +1,1466 @@
+namespace agui
+{
+  /** Allows to layout widgets in table, row/column dimensions are dependent on the
+   * size of the biggest widget in the corresponding row/column, as in HTML table.
+   * Items in the cell have vertical centering.
+   * @TODO rowspan/colspan */
+  class Table : public Layout
+  {
+    using BorderFlagType = u16;
+  public:
+    struct LayoutingContext
+    {
+      LayoutingContext(ReactionToSetSize reactionToSetSize, const Table& table)
+        : reactionToSetSize(reactionToSetSize)
+      {
+        for (const Widget* widget : table)
+          if (widget->isVisible())
+            ++this.childrenCount;
+
+        if (this.childrenCount == 0)
+          return;
+
+        this.topCellPadding = table.style.getTopCellPadding();
+        this.rightCellPadding = table.style.getRightCellPadding();
+        this.bottomCellPadding = table.style.getBottomCellPadding();
+        this.leftCellPadding = table.style.getLeftCellPadding();
+        this.horizontalCellPadding = this.leftCellPadding + this.rightCellPadding;
+        this.verticalCellPadding = this.topCellPadding + this.bottomCellPadding;
+        this.startingLocationX = this.leftCellPadding;
+        this.startingLocationY = this.topCellPadding;
+        this.borderWidth = table.getBorderWidth();
+
+        if (const agui::ElementImageSet* columnGraphicalSet = table.style.getColumnGraphicalSet())
+        {
+          this.cellLeftBorder = columnGraphicalSet->getLeftBorder();
+          this.cellRightBorder = columnGraphicalSet->getRightBorder();
+          this.cellTopBorder = columnGraphicalSet->getTopBorder();
+          this.cellBottomBorder = columnGraphicalSet->getBottomBorder();
+          this.startingLocationY += this.cellTopBorder;
+          this.startingLocationX += this.cellLeftBorder;
+        }
+
+        if (table.bordersToDraw & Table::TOP_BORDER)
+          this.startingLocationY += this.borderWidth;
+        if (table.bordersToDraw & Table::LEFT_BORDER)
+          this.startingLocationX += this.borderWidth;
+        this.horizontalSpacing = table.style.getHorizontalSpacing();
+        this.verticalSpacing = table.style.getVerticalSpacing();
+        this.horizontalBorderInnerWidth = (table.bordersToDraw & Table::INNER_HORIZONTAL_BORDERS) ? this.borderWidth : 0;
+        this.verticalBorderInnerWidth = (table.bordersToDraw & Table::INNER_VERTICAL_BORDERS) ? this.borderWidth : 0;
+
+        this.horizontalCellExtraSpace = this.cellLeftBorder + this.cellRightBorder + this.horizontalCellPadding;
+        this.verticalCellExtraSpace = this.cellTopBorder + this.cellBottomBorder + this.verticalCellPadding;
+      }
+
+      ReactionToSetSize reactionToSetSize = ReactionToSetSize::False;
+      u32 childrenCount = 0;
+      i32 cellRightBorder = 0;
+      i32 cellLeftBorder = 0;
+      i32 cellTopBorder = 0;
+      i32 cellBottomBorder = 0;
+      i32 startingLocationX = 0;
+      i32 startingLocationY = 0;
+
+      i32 topCellPadding = 0;
+      i32 rightCellPadding = 0;
+      i32 bottomCellPadding = 0;
+      i32 leftCellPadding = 0;
+
+      i32 horizontalCellPadding = 0;
+      i32 verticalCellPadding = 0;
+      i32 borderWidth = 0;
+      TableStyle::Spacings horizontalSpacing;
+      TableStyle::Spacings verticalSpacing;
+      i32 horizontalBorderInnerWidth = 0;
+      i32 verticalBorderInnerWidth = 0;
+
+      i32 horizontalCellExtraSpace = 0; // context.cellLeftBorder + context.cellRightBorder + context.horizontalCellPadding;
+      i32 verticalCellExtraSpace = 0; // context.cellTopBorder + context.cellBottomBorder + context.verticalCellPadding;
+      SetSizeInfo setSizeInfo;
+    };
+
+    class iterator
+    {
+    public:
+      implicit iterator(Table& table) : table(&table), position(table.begin()) { this.nextValid(); }
+      iterator& operator*() { return this; }
+      void operator++() { ++this.position; ++this.x; if (this.x == i32(this.table->getColumnCount())) { ++this.y; this.x = 0; } this.nextValid(); }
+      void operator=(const iterator& other) { this.table = other.table; this.x = other.x; this.y = other.y; this.position = other.position; }
+      bool operator==(const iterator& other) const { return this.position == other.position; }
+      bool operator==(const WidgetArray::iterator& other) const { return this.position == other; }
+      Widget& widget() { return **this.position; }
+    private:
+
+      void nextValid() { while (this.position != this.table->end() && !this.widget().isVisible()) ++this.position; }
+    public:
+      i32 x = 0, y = 0;
+    private:
+      Table* table;
+      WidgetArray::iterator position;
+    };
+
+    class const_iterator
+    {
+    public:
+      implicit const_iterator(const Table& table) : table(&table), position(table.begin()) { this.nextValid(); }
+      const_iterator& operator*() { return this; }
+      void operator++() { ++this.position; ++this.x; if (this.x == i32(this.table->getColumnCount())) { ++this.y; this.x = 0; } this.nextValid(); }
+      void operator=(const const_iterator& other) { this.table = other.table; this.x = other.x; this.y = other.y; this.position = other.position; }
+      bool operator==(const const_iterator& other) const { return this.position == other.position; }
+      bool operator==(const WidgetArray::const_iterator& other) const { return this.position == other; }
+      Widget& widget() { return **this.position; }
+    private:
+
+      void nextValid() { while (this.position != this.table->end() && !this.widget().isVisible()) ++this.position; }
+    public:
+      i32 x = 0, y = 0;
+    private:
+      const Table* table;
+      WidgetArray::const_iterator position;
+    };
+
+    class TableIterator
+    {
+    public:
+      implicit TableIterator(Table& table) : table(table) {}
+      iterator begin() { return iterator(this.table); }
+      WidgetArray::iterator end() { return this.table.end(); }
+
+      Table& table;
+    };
+
+    class ConstTableIterator
+    {
+    public:
+      implicit ConstTableIterator(const Table& table) : table(table) {}
+      const_iterator begin() { return const_iterator(this.table); }
+      WidgetArray::const_iterator end() { return this.table.end(); }
+
+      const Table& table;
+    };
+
+    implicit Table(const TableStyle* parentStyle = &Table::defaultStyle)
+      : style(&this, parentStyle ? parentStyle : &Table::defaultStyle)
+    {
+      this.updateUsesBorder();
+    }
+
+    implicit Table(u32 columnCount, const TableStyle* parentStyle = &Table::defaultStyle)
+      : style(&this, parentStyle ? parentStyle : &Table::defaultStyle)
+      , columnCount(columnCount)
+    {
+      this.updateUsesBorder();
+    }
+
+    virtual ~Table()
+    {
+      if (this.connector)
+        this.connector->remove(&this);
+    }
+
+    std::Vector<i32> getColumnWidths(i32 columnCount) const
+    {
+      if (columnCount == 0)
+        return std::Vector<i32>();
+
+      const TableStyle::Widths* styleWidths = this.style.getColumnWidths();
+      std::Vector<TableStyle::Widths::Item> columnWidths = styleWidths->getData();
+      std::Vector<i32> result;
+
+      result.resize(columnCount, 0);
+
+      columnWidths.reserve(columnCount);
+      for (i32 i = i32(columnWidths.size()); i < columnCount; ++i)
+        columnWidths.emplace_back(styleWidths->getItem(i));
+
+      for (i32 i = 0; i < columnCount; ++i)
+        result[i] = columnWidths[i].minimalWidth;
+
+      i32 usedElementCount = 0;
+      for (Table::const_iterator it : ConstTableIterator(this))
+      {
+        result[it.x] = std::max(result[it.x], it.widget().getWidth() + it.widget().getHorizontalMargins());
+        if (i32 maxWidth = columnWidths[it.x].maximalWidth)
+          result[it.x] = std::min(result[it.x], maxWidth);
+        ++usedElementCount;
+      }
+
+      if (this.style.getWideAsColumnCount())
+        for (i32 column = usedElementCount; column < columnCount; ++column)
+          result[column] = this.style.getColumnWidths()->getItem(column).minimalWidth;
+
+      if (this.unifyWidth)
+      {
+        i32 widestWidth = 0;
+        for (i32 columnWidth : result)
+          if (widestWidth < columnWidth)
+            widestWidth = columnWidth;
+        for (i32& columnWidth : result)
+          columnWidth = widestWidth;
+      }
+      return result;
+    }
+
+    virtual void setColumnCount(i32 columnCount)
+    {
+      if (columnCount <= 0)
+        abort();
+      if (this.columnCount == u32(columnCount))
+        return;
+
+      this.columnCount = columnCount;
+      this.columnWidths.resize(columnCount);
+      this.triggerResize();
+    } // Sets the number of columns expected to have. This can never be zero
+
+    Table& operator()(i32 columnCount) { this.setColumnCount(columnCount); return this; } // fast way to specify columns in the structure
+    virtual void setVerticalCentering(bool value) { this.verticalCentering = value; }
+
+    virtual u32 getColumnCount() const
+    {
+      return this.columnCount;
+    } // @return The number of columns in the grid or zero if unknown.
+
+    virtual bool getVerticalCentering() const { return this.verticalCentering; }
+    virtual u32 getRawSelectedIndex() const { return u32(-1); }
+    virtual u32 getRawHoveredIndex() const { return u32(-1); }
+    virtual bool getHoverIsClicked() const { return false; }
+    void setHasHeaders(bool value) { this.hasHeaders = value; }
+    void setDrawVerticalLines(bool drawVerticalLines) { this.drawVerticalLines = drawVerticalLines; }
+    void setDrawHorizontalLineAfterHeaders(bool value) { this.drawHorizontalLineAfterHeaders = value; }
+    void setDrawHorizontalLines(bool drawHorizontalLines) { this.drawHorizontalLines = drawHorizontalLines; }
+
+    virtual void paintBackground(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      if (const ElementImageSet* background = this.style.getBackgroundGraphicalSet())
+      {
+        paintEvent.graphics()->pushClippingRect(&this, this.getSizeRectangle(), true);
+        background->base.draw(paintEvent, this.getSizeRectangle(), absolutePosition);
+        paintEvent.graphics()->popClippingRect();
+      }
+
+      const i32 horizontalCellPadding = this.style.getLeftCellPadding() + this.style.getRightCellPadding();
+      const i32 verticalCellPadding = this.style.getTopCellPadding() + this.style.getBottomCellPadding();
+      const TableStyle::Spacings& verticalSpacing = this.style.getVerticalSpacing();
+      const TableStyle::Spacings& horizontalSpacing = this.style.getHorizontalSpacing();
+      const bool applyGraphicalSetPerColumn = this.style.getApplyRowGraphicalSetPerColumn();
+      const i32 selfWidth = this.getWidth();
+
+      const ElementImageSet* columnGraphicalSet = this.style.getColumnGraphicalSet();
+      const ElementImageSet* defaultRowGraphicalSet = this.style.getDefaultRowGraphicalSet();
+      const ElementImageSet* evenRowGraphicalSet = this.style.getEvenRowGraphicalSet();
+      const ElementImageSet* oddRowGraphicalSet = this.style.getOddRowGraphicalSet();
+      const ElementImageSet* selectedGraphicalSet = this.style.getSelectedGraphicalSet();
+      const ElementImageSet* hoveredGraphicalSet = this.style.getHoveredGraphicalSet();
+      const ElementImageSet* clickedGraphicalSet = this.style.getClickedGraphicalSet();
+      const ElementImageSet* selectedHoveredGraphicalSet = this.style.getSelectedHoveredGraphicalSet();
+      const ElementImageSet* selectedClickedGraphicalSet = this.style.getSelectedClickedGraphicalSet();
+
+      const i32 horizontalBorder = columnGraphicalSet ? columnGraphicalSet->getHorizontalBorder() : 0;
+
+      // Draw header row
+      if (this.hasHeaders && defaultRowGraphicalSet && !this.rowHeights.empty())
+      {
+        const i32 height = this.rowHeights[0] + verticalCellPadding + verticalSpacing.getSpacingAfter(0);
+        const i32 y = this.getTopPadding();
+
+        if (!applyGraphicalSetPerColumn)
+          defaultRowGraphicalSet->base.draw(paintEvent, Rectangle(Point(0, y), Dimension(selfWidth, height)), absolutePosition);
+        else
+        {
+          i32 horizontalPosition = this.getLeftPadding();
+          for (u32 column = 0; column < this.columnCount; ++column)
+          {
+            const i32 width = this.columnWidths[column] + horizontalBorder + horizontalCellPadding;
+            defaultRowGraphicalSet->base.draw(paintEvent, Rectangle(Point(horizontalPosition, y), Dimension(width, height)), absolutePosition);
+            horizontalPosition += width + horizontalSpacing.getSpacingAfter(column);
+          }
+        }
+      }
+
+      const u32 selectedIndex = this.getRawSelectedIndex();
+      const u32 hoveredIndex = this.getRawHoveredIndex();
+      bool hoverIsClicked = this.getHoverIsClicked();
+
+      if (defaultRowGraphicalSet ||
+          evenRowGraphicalSet ||
+          oddRowGraphicalSet ||
+          (selectedIndex != u32(-1) && selectedGraphicalSet) ||
+          (hoveredIndex != u32(-1) && hoveredGraphicalSet))
+      {
+        Graphics* graphics = paintEvent.graphics();
+        const bool usingClipping = !graphics->isClippingRectEmpty();
+        const Rectangle clipping = graphics->getClippingRectangle();
+
+        i32 verticalPosition = this.getTopPadding();
+
+        if (columnGraphicalSet)
+          verticalPosition += columnGraphicalSet->getTopBorder();
+        if (const BorderImageSet* borderImageSet = this.style.getBorder())
+          verticalPosition += borderImageSet->lineWidth;
+
+        i32 startingIndex = 0;
+
+        if (!this.rowHeights.empty())
+        {
+          if (this.hasHeaders)
+          {
+            startingIndex = 1;
+            verticalPosition += this.rowHeights[0] + verticalCellPadding;
+          }
+
+          const i32 leftPadding = this.getLeftPadding();
+
+          for (u32 i = startingIndex; i < this.rowHeights.size(); ++i)
+          {
+            const ElementImageSet* graphicalSet = defaultRowGraphicalSet;
+            const bool even = i % 2 == 0;
+            if (even && evenRowGraphicalSet)
+              graphicalSet = evenRowGraphicalSet;
+            else if (!even && oddRowGraphicalSet)
+              graphicalSet = oddRowGraphicalSet;
+
+            const bool selected = selectedIndex != u32(-1) && selectedIndex == i;
+            const bool hovered = hoveredIndex != u32(-1) && hoveredIndex == i;
+
+            if (selected && hovered && hoverIsClicked && selectedClickedGraphicalSet)
+              graphicalSet = selectedClickedGraphicalSet;
+            else if (selected && hovered && selectedHoveredGraphicalSet)
+              graphicalSet = selectedHoveredGraphicalSet;
+            else if (hovered && hoverIsClicked && clickedGraphicalSet)
+              graphicalSet = clickedGraphicalSet;
+            else if (hovered && hoveredGraphicalSet)
+              graphicalSet = hoveredGraphicalSet;
+            else if (selected && selectedGraphicalSet)
+              graphicalSet = selectedGraphicalSet;
+
+            if (graphicalSet != nullptr)
+            {
+              const i32 verticalRowSpacing = verticalSpacing.getSpacingAfter(i);
+              const i32 height = this.rowHeights[i] + verticalCellPadding + verticalRowSpacing;
+              const i32 y = verticalPosition + verticalRowSpacing / 2;
+
+              Rectangle rectangle(Point(0, y), Dimension(selfWidth, height));
+
+              if (!usingClipping || clipping.collide(rectangle + absolutePosition))
+              {
+                if (!applyGraphicalSetPerColumn)
+                  graphicalSet->base.draw(paintEvent, rectangle, absolutePosition);
+                else
+                {
+                  i32 horizontalPosition = leftPadding;
+                  for (u32 column = 0; column < this.columnCount; ++column)
+                  {
+                    const i32 width = this.columnWidths[column] + horizontalBorder + horizontalCellPadding;
+                    graphicalSet->base.draw(paintEvent, Rectangle(Point(horizontalPosition, y), Dimension(width, height)), absolutePosition);
+                    horizontalPosition += width + horizontalSpacing.getSpacingAfter(column);
+                  }
+                }
+              }
+            }
+
+            verticalPosition += this.rowHeights[i] + verticalCellPadding;
+            if (i != 0)
+              verticalPosition += verticalSpacing.getSpacingAfter(i - 1);
+          }
+        }
+      }
+
+      // Column graphics after background so they render over the background
+      if (columnGraphicalSet)
+      {
+        const i32 contentsHeight = this.getContentHeight();
+
+        i32 horizontalPosition = this.getLeftPadding();
+        for (u32 i = 0; i < this.columnCount; ++i)
+        {
+          const i32 width = this.columnWidths[i] + horizontalBorder + horizontalCellPadding;
+          columnGraphicalSet->base.draw(paintEvent, Rectangle(horizontalPosition, 0, width, contentsHeight), absolutePosition);
+          horizontalPosition += width + horizontalSpacing.getSpacingAfter(i);
+        }
+      }
+
+      this.tryToDrawVerticalLines(paintEvent);
+      this.tryToDrawHorizontalLines(paintEvent);
+
+      if (this.style.usesBorder())
+        this.drawBorder(paintEvent);
+
+      if (paintEvent.graphics()->debugView)
+        paintEvent.graphics()->drawRectangle(this.getSizeRectangle(), agui::Color(1, 0, 0));
+    }
+
+    i32 calculateExpectedHeight(i32 numRows, i32 slotHeight) const
+    {
+      i32 borderHeight = this.getBorderWidth();
+      i32 height = slotHeight * numRows;
+      height += Table::sumSpacingsWithOptionalInnerBorder(this.style.getVerticalSpacing(),
+                                                          numRows - 1,
+                                                          (this.bordersToDraw & This::INNER_HORIZONTAL_BORDERS) ? borderHeight : 0);
+      height += numRows * (this.style.getTopCellPadding() + this.style.getBottomCellPadding());
+      if (this.bordersToDraw & This::TOP_BORDER)
+        height += borderHeight;
+      if (this.bordersToDraw & This::BOTTOM_BORDER)
+        height += borderHeight;
+      if (const ElementImageSet* columnGraphicalSet = this.style.getColumnGraphicalSet())
+      {
+        height += columnGraphicalSet->getTopBorder();
+        height += columnGraphicalSet->getBottomBorder();
+      }
+      return height;
+    }
+
+    agui::Table& setUnifyWidth(bool unifyWidth)
+    {
+      this.unifyWidth = unifyWidth;
+      return this;
+    }
+
+    i32 getRowYPosition(u32 row) const
+    {
+      if (this.hasHeaders)
+        ++row;
+
+      i32 y = this.style.getTopPadding();
+
+      i32 borderHeight = this.getBorderWidth();
+      i32 verticalCellPadding = this.style.getTopCellPadding() + this.style.getBottomCellPadding();
+      const TableStyle::Spacings& verticalSpacing = this.style.getVerticalSpacing();
+
+      for (usize i = 0; i < std::min(usize(row), this.rowHeights.size()); ++i)
+        y += this.rowHeights[i] + std::max(verticalSpacing.getSpacingAfter(u32(i)), borderHeight) + verticalCellPadding;
+
+      return y;
+    }
+
+    void unifyColumnWidthsWith(Table* table)
+    {
+      if (this.connector == nullptr)
+      {
+        if (table->connector == nullptr)
+        {
+          this.connector = new TableConnector();
+          this.connector->add(&this);
+          table->connector = this.connector;
+          this.connector->add(table);
+        }
+        else
+        {
+          table->connector->add(&this);
+          this.connector = table->connector;
+        }
+      }
+      else
+      {
+        this.connector->add(table);
+        table->connector = this.connector;
+      }
+    }
+
+    virtual void logic(f64) override
+    {
+      if (this.connector)
+        this.connector->logic();
+    }
+
+    virtual Widget* getWidgetUnderMouse(Point mousePosition, Point thisAbsolutePosition, Rectangle absolutePositionClip, TransparentValue parentTransparent) override
+    {
+      Point contentAreaAbsolutePosition = thisAbsolutePosition + this.getLeftTopPadding();
+      Widget* lastUnderMouse = nullptr;
+
+      if (this.getChildCount() < 50 || this.visibleChildren.empty()) // simple version for small tables
+      {
+        const Point intersectionPoint = mousePosition - contentAreaAbsolutePosition;
+        for (auto childIt = this.rbegin(); childIt != this.rend(); childIt++)
+          if ((*childIt)->isUnderMouse(intersectionPoint))
+          {
+            lastUnderMouse = *childIt;
+            break;
+          }
+      }
+      else
+        lastUnderMouse = this.getChildUnderMouseWithBinaryRowSearch(mousePosition, contentAreaAbsolutePosition, absolutePositionClip);
+
+      TransparentValue transparent = transparentOpaqueMask(this.isTransparent(), parentTransparent);
+
+      if (lastUnderMouse)
+        if (agui::Widget* underMouse = lastUnderMouse->getWidgetUnderMouse(mousePosition,
+                                                                           this.getChildRelativePosition(lastUnderMouse) + thisAbsolutePosition,
+                                                                           absolutePositionClip & (this.getChildRelativeClippingRectangle(lastUnderMouse) +
+                                                                                                   thisAbsolutePosition), transparent))
+          return underMouse;
+
+      return this.getUnderMouseWithTransparency(transparent);
+    }
+
+  private:
+    Widget* getChildUnderMouseWithBinaryRowSearch(Point mousePosition, Point thisAbsolutePosition, Rectangle absolutePositionClip)
+    {
+      // this version filters out non-visible rows and searches the child widgets only within those rows
+
+      const Point intersectionPoint = mousePosition - thisAbsolutePosition;
+      u32 rowCount = (u32(this.visibleChildren.size()) - 1) / this.getColumnCount() + 1;
+      i32 visibleAreaTop = absolutePositionClip.y - thisAbsolutePosition.y; // start of relevant window, lower y coord
+      i32 visibleAreaBottom = std::min(this.getContentHeight(), absolutePositionClip.y + absolutePositionClip.height - thisAbsolutePosition.y);
+
+      std::Vector<i32> memoizedRowBottomPixels(rowCount);
+      auto calculateRowBottomPixel = [&](u32 rowIndex) -> i32
+      {
+        if (memoizedRowBottomPixels[rowIndex] != 0)
+          return memoizedRowBottomPixels[rowIndex];
+
+        u32 startChildIndex = rowIndex * this.getColumnCount();
+        u32 endChildIndex = std::min((rowIndex + 1) * this.getColumnCount(), u32(this.visibleChildren.size()));
+        i32 rowBottomPixel = 0;
+
+        for (u32 childIndex = startChildIndex; childIndex < endChildIndex; ++childIndex)
+        {
+          Widget* child = this.visibleChildren[childIndex];
+          rowBottomPixel = std::max(rowBottomPixel, child->getLocation().y + child->getHeight());
+        }
+
+        memoizedRowBottomPixels[rowIndex] = rowBottomPixel;
+        return rowBottomPixel;
+      };
+
+      auto calculateRowTopPixel = [&](u32 rowIndex) -> i32
+      {
+        if (rowIndex > 0)
+          return calculateRowBottomPixel(rowIndex - 1); // row is considered to contain the gap above it. top of row is the bottom of previous row.
+        return 0;
+      };
+
+      auto findFirstRow = [](u32 lower, u32 upper, auto predicate) -> u32
+      {
+        while (lower < upper)
+        {
+          u32 guess = lower + (upper - lower) / 2;
+          if (predicate(guess))
+            upper = guess;
+          else
+            lower = guess + 1u;
+        }
+        return lower;
+      };
+
+      const u32 firstVisibleRow = findFirstRow(0, rowCount, [&](u32 row) { return calculateRowBottomPixel(row) >= visibleAreaTop; });
+      const u32 lastVisibleRow = findFirstRow(firstVisibleRow, rowCount, [&](u32 row) { return calculateRowTopPixel(row) > visibleAreaBottom; });
+
+      const u32 start = firstVisibleRow * this.getColumnCount();
+      const u32 end = std::min(lastVisibleRow * this.getColumnCount(), u32(this.visibleChildren.size()));
+      for (u32 childIndex = end; childIndex > start; childIndex--)
+      {
+        Widget* child = this.visibleChildren[childIndex - 1u];
+        if (child->isUnderMouse(intersectionPoint))
+          return child;
+      }
+
+      return nullptr;
+    }
+
+  public:
+    virtual void clear() override
+    {
+      super::clear();
+      this.visibleChildren.clear();
+    }
+
+    virtual void remove(Widget* widget, KeepWidgetAlive keepWidgetAlive = KeepWidgetAlive::False) override
+    {
+      super::remove(widget, keepWidgetAlive);
+      this.visibleChildren.clear();
+    }
+
+    Table& alignColumn(i32 columnIndex, agui::AreaAlign align)
+    {
+      this.style.setColumnAlignments(this.style.getColumnAlignments()->copy().setItem(columnIndex, align));
+      return this;
+    }
+
+    void setBordersToDraw(BorderFlagType borderFlags) { this.bordersToDraw = borderFlags; }
+
+    Table& operator<<(const HorizontalPusher&)
+    {
+      EmptyWidget* pusher = new EmptyWidget();
+      pusher->style.setHorizontallyStretchable();
+      this.add(pusher);
+      pusher->autoDestructWhenRemovedFromParent();
+      return this;
+    }
+
+    Table& operator<<(Widget& other) { this.add(&other); return this; }
+    Table& operator<<(Widget* other) { this.add(other); return this; }
+    template<class T> requires std::isBaseOf<Widget, T>
+    Table& operator<<(std::UniquePtr<T>& other) { this.add(other.get()); return this; }
+    Table& operator<<(const Empty& empty) { Widget::operator<<(empty); return this; }
+
+    virtual i32 maximumVerticalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return 0;
+
+      i32 result = 0;
+      i32 currentRowMaximum = 0;
+      u32 currentRowIndex = 0;
+      for (Table::const_iterator it : ConstTableIterator(this))
+      {
+        if (it.x == 0 && it.y != 0)
+          result += currentRowIndex < this.rowHeights.size() ? (this.rowHeights[currentRowIndex] - currentRowMaximum) : 0;
+        currentRowMaximum = std::max(currentRowMaximum, it.widget().getHeight() - it.widget().maximumVerticalSquashSize() + it.widget().getVerticalMargins());
+        currentRowIndex = it.y;
+      }
+      result += currentRowIndex < this.rowHeights.size() ? (this.rowHeights[currentRowIndex] - currentRowMaximum) : 0;
+      return result;
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      if (this.style.isHorizontallySquashable() == StretchRule::Off)
+        return 0;
+
+      std::Vector<i32> maximalSizes;
+      maximalSizes.resize(this.columnWidths.size());
+
+      for (Table::const_iterator it : ConstTableIterator(this))
+        maximalSizes[it.x] = std::max(maximalSizes[it.x], it.widget().getWidth() - it.widget().maximumHorizontalSquashSize() + it.widget().getHorizontalMargins());
+
+      i32 result = 0;
+      const TableStyle::Widths* columnWidths = this.style.getColumnWidths();
+      for (u32 i = 0; i < this.columnWidths.size(); ++i)
+      {
+        i32 columnMinimalWidth = columnWidths->getItem(i).minimalWidth;
+        if (columnMinimalWidth != 0 && columnMinimalWidth > maximalSizes[i])
+          maximalSizes[i] = columnMinimalWidth;
+        result += std::max(0, this.columnWidths[i] - maximalSizes[i]);
+      }
+      return result;
+    }
+
+    void updateUsesBorder()
+    {
+      if (this.style.usesBorder())
+        this.bordersToDraw = Table::FULL_GRID_BORDER;
+      else
+        this.bordersToDraw = Table::NO_BORDER;
+    }
+
+    u32 getRowCount() const
+    {
+      u32 result = 0;
+      for (Table::const_iterator it : ConstTableIterator(this))
+        result = it.y + 1;
+      return result;
+    }
+
+    void setAllowDecreaseColumnWidths(bool allow) { this.dontDecreaseColumnWidths = !allow; }
+  protected:
+    void calculateRowHeights(const LayoutingContext& context)
+    {
+      std::Vector<char> stretchable;
+      i32 rowCount = this.getRowCount();
+      stretchable.resize(rowCount, true);
+      this.rowHeights.clear();
+      this.rowHeights.resize(rowCount);
+
+      for (Table::const_iterator it : ConstTableIterator(this))
+      {
+        this.rowHeights[it.y] = std::max(this.rowHeights[it.y], it.widget().getHeight() + it.widget().getVerticalMargins());
+
+        if (i32(stretchable.size()) <= it.y)
+          stretchable.resize(it.y + 1, true);
+        if (!it.widget().isVerticallyStretchable())
+          stretchable[it.y] = false;
+      }
+
+      i32 stretchableCount = std::countIf(stretchable.begin(), stretchable.end(), [](char value){ return value != 0; });
+
+      if (context.reactionToSetSize && stretchableCount > 0)
+      {
+        i32 height = this.calculateContentHeight(context);
+        if (height < this.getContentHeight())
+        {
+          i32 extraSpace = (this.getContentHeight() - height) / stretchableCount;
+          for (u32 i = 0; i < this.rowHeights.size(); ++i)
+            if (stretchable[i])
+              this.rowHeights[i] += extraSpace;
+        }
+      }
+    }
+
+    virtual void layoutChildren(SetSizeInfo setSizeInfo) override
+    {
+      this.visibleChildren.clear();
+
+      LayoutingContext context(setSizeInfo.reactionToSetSize, this);
+      context.setSizeInfo = setSizeInfo;
+
+      if (context.childrenCount == 0 && !this.style.getWideAsColumnCount())
+      {
+        Widget::setSize(0, 0);
+        // Resolve heights/widths (which will resolve to zero) otherwise rendering goes wrong using the old values.
+        this.resolveRowHeights(context);
+        this.resolveColumnWidths(context);
+        return;
+      }
+
+      // I first resolve heights, as it is quite possible, that changing (squashing) height changes width, which invalidates the
+      // resolve column result values.
+
+      // The problem can obviously appear in the opposite dimension as well (squashing horizontally increases/changes vertical size),
+      // in that case (if it happens to be an issue ever), we need to detect it, and re-resolve heights again after these 2.
+      this.resolveRowHeights(context);
+      this.resolveColumnWidths(context);
+
+      bool resolveHeights = false;
+      i32 maxXCount = 0;
+
+      i32 locationY = context.startingLocationY;
+      i32 locationX = context.startingLocationX;
+
+      // this positions all the children widgets
+      for (Table::iterator it : TableIterator(this))
+      {
+        maxXCount = std::max(maxXCount, it.x + 1);
+        this.visibleChildren.push_back(&it.widget());
+
+        // next row
+        if (it.x == 0 && it.y != 0)
+        {
+          locationX = context.startingLocationX;
+          locationY += this.rowHeights[it.y - 1] +
+                       std::max(context.verticalSpacing.getSpacingAfter(u32(it.y - 1)),
+                                context.verticalBorderInnerWidth) +
+                       context.verticalCellPadding;
+        }
+
+        if (it.x != 0)
+          locationX += this.columnWidths[it.x - 1] +
+                       context.horizontalCellPadding +
+                       context.cellRightBorder +
+                       std::max(context.horizontalSpacing.getSpacingAfter(u32(it.x - 1)),
+                                context.horizontalBorderInnerWidth) +
+                       context.cellLeftBorder;
+
+        i32 widgetHeight = it.widget().getHeight();
+
+        bool horizontallyStretchable = it.widget().isHorizontallyStretchable();
+        bool verticallyStretchable = it.widget().isVerticallyStretchable();
+        if (horizontallyStretchable || verticallyStretchable)
+        {
+          i32 targetWidth = horizontallyStretchable ? this.columnWidths[it.x] - it.widget().getHorizontalMargins() : it.widget().getWidth();
+          i32 targetHeight = verticallyStretchable ? this.rowHeights[it.y] - it.widget().getVerticalMargins() : it.widget().getHeight();
+          if (targetWidth != it.widget().getWidth() || targetHeight != it.widget().getHeight())
+            it.widget().setSize(targetWidth,
+                                targetHeight,
+                                SetSizeInfo(targetWidth != it.widget().getWidth()? Change::Stretching : Change::Normal,
+                                            targetHeight != it.widget().getHeight() ? Change::Stretching : Change::Normal));
+        }
+        if (it.widget().getWidth() > this.columnWidths[it.x] && it.widget().isHorizontallySquashable())
+          it.widget().setSize(this.columnWidths[it.x] - it.widget().getHorizontalMargins(), it.widget().getHeight(), SetSizeInfo(Change::Squashing, Change::Nothing));
+
+        if (widgetHeight != it.widget().getHeight())
+          resolveHeights = true;
+
+        i32 widgetTop = locationY;
+        i32 widgetLeft = locationX;
+        // vertical alignment to center
+        AreaAlign itemAlignment = this.style.getColumnAlignments()->getItem(it.x);
+        HorizontalAlign horizontalAlignment = toHorizontalAlign(itemAlignment);
+        VerticalAlign verticalAlignment = toVerticalAlign(itemAlignment);
+        switch (horizontalAlignment)
+        {
+          case HorizontalAlign::Left: widgetLeft += it.widget().getLeftMargin();
+          case HorizontalAlign::Center: widgetLeft += (this.columnWidths[it.x] - it.widget().getWidth() - it.widget().getHorizontalMargins()) / 2 + it.widget().getLeftMargin();
+          case HorizontalAlign::Right: widgetLeft += this.columnWidths[it.x] - it.widget().getWidth() - it.widget().getRightMargin();
+          default:
+        }
+
+        switch (verticalAlignment)
+        {
+          case VerticalAlign::Top: if (!this.verticalCentering) { widgetTop += it.widget().getTopMargin(); break; } fallthrough;
+          case VerticalAlign::Center: widgetTop += (this.rowHeights[it.y] - it.widget().getHeight() - it.widget().getVerticalMargins()) / 2 + it.widget().getTopMargin();
+          case VerticalAlign::Bottom: widgetTop += this.rowHeights[it.y] - it.widget().getHeight() - it.widget().getBottomMargin();
+          default:
+        }
+        it.widget().setLocation(widgetLeft, widgetTop);
+      }
+
+      if (resolveHeights)
+      {
+        this.calculateRowHeights(context);
+
+        locationY = context.startingLocationY;
+        for (Table::iterator it : TableIterator(this))
+        {
+          // next row
+          if (it.x == 0 && it.y != 0)
+          {
+            locationY += this.rowHeights[it.y - 1] +
+                         std::max(context.verticalSpacing.getSpacingAfter(u32(it.y - 1)),
+                                  context.verticalBorderInnerWidth) +
+                         context.verticalCellPadding;
+          }
+
+          i32 widgetTop = locationY;
+          // vertical alignment to center
+          if (this.verticalCentering)
+            widgetTop += (this.rowHeights[it.y] - it.widget().getHeight() - it.widget().getVerticalMargins()) / 2 + it.widget().getTopMargin();
+
+          it.widget().setLocation(it.widget().getLocation().x, widgetTop);
+        }
+      }
+
+      i32 width = 0;
+      for (i32 columnWidth : this.columnWidths)
+        width += columnWidth;
+      width += Table::sumSpacingsWithOptionalInnerBorder(context.horizontalSpacing, maxXCount - 1, context.horizontalBorderInnerWidth);
+      width += maxXCount * context.horizontalCellExtraSpace;
+      if (this.bordersToDraw & This::LEFT_BORDER)
+        width += context.borderWidth;
+      if (this.bordersToDraw & This::RIGHT_BORDER)
+        width += context.borderWidth;
+
+      i32 height = this.calculateContentHeight(context);
+
+      // called to prevent to recursively call this function as reaction to set size
+      Widget::setSize(width + this.getHorizontalPaddings(), height + this.getVerticalPaddings());
+    }
+
+    i32 calculateContentHeight(const LayoutingContext& context) const
+    {
+      i32 height = 0;
+      for (usize i = 0; i < this.rowHeights.size(); i++)
+        height += this.rowHeights[i];
+      i32 borderHeight = this.getBorderWidth();
+      height += Table::sumSpacingsWithOptionalInnerBorder(context.verticalSpacing,
+                                                          i32(this.rowHeights.size()) - 1,
+                                                          context.verticalBorderInnerWidth);
+      if (this.bordersToDraw & This::TOP_BORDER)
+        height += borderHeight;
+      if (this.bordersToDraw & This::BOTTOM_BORDER)
+        height += borderHeight;
+      height += i32(this.rowHeights.size()) * (context.topCellPadding + context.bottomCellPadding);
+      if (const ElementImageSet* columnGraphicalSet = this.style.getColumnGraphicalSet())
+      {
+        height += columnGraphicalSet->getTopBorder();
+        height += columnGraphicalSet->getBottomBorder();
+      }
+      return height;
+    }
+
+  public:
+    static TableStyle defaultStyle;
+    virtual Style* getStyle() override { return &this.style; }
+
+    virtual TransparentValue isTransparent() const override
+    {
+      if ((this.style.getBackgroundGraphicalSet() && this.style.getBackgroundGraphicalSet()->base.type != ElementImageSet::Layer::Type::None) ||
+          (this.style.getColumnGraphicalSet() && this.style.getColumnGraphicalSet()->base.type != ElementImageSet::Layer::Type::None) ||
+          (this.style.getEvenRowGraphicalSet() && this.style.getEvenRowGraphicalSet()->base.type != ElementImageSet::Layer::Type::None) ||
+          (this.style.getOddRowGraphicalSet() && this.style.getOddRowGraphicalSet()->base.type != ElementImageSet::Layer::Type::None))
+        return TransparentValue::No;
+      return TransparentValue::DependsOnChildren;
+    }
+
+  private:
+    // positions of points where vertical borders (between columns) should be drawn
+    std::Vector<i32> getVerticalBorderPositions(i32 borderWidth) const
+    {
+      // borders are drawn over horizontal spacings.
+      // Order of stuff is:
+      // [columnGraphicalSet.leftBorder] - leftPadding - (cell leftPadding - row[i] width - cell rightPadding) - horizontal spacing - (next row)
+
+      if (this.columnWidths.empty())
+        return std::Vector<i32>();
+      std::Vector<i32> result;
+      result.reserve(this.columnWidths.size());
+
+      i32 horizontalCellPadding = this.style.getLeftCellPadding() + this.style.getRightCellPadding();
+      const TableStyle::Spacings& horizontalSpacing = this.style.getHorizontalSpacing();
+      i32 horizontalPosition = this.getLeftPadding();
+      if (this.bordersToDraw & Table::LEFT_BORDER)
+        horizontalPosition += borderWidth;
+
+      if (const ElementImageSet* columnGraphicalSet = this.style.getColumnGraphicalSet())
+        horizontalPosition += columnGraphicalSet->getLeftBorder();
+
+      assert(this.columnWidths.size() == this.columnCount);
+      for (u32 i = 0; i < this.columnCount - 1; ++i)
+      {
+        const i32 horizontalColumnSpacing = horizontalSpacing.getSpacingAfter(i);
+        horizontalPosition += this.columnWidths[i] + horizontalCellPadding;
+        if (horizontalColumnSpacing > borderWidth)
+          horizontalPosition += (horizontalColumnSpacing - borderWidth) / 2;
+        result.push_back(horizontalPosition);
+        if (horizontalColumnSpacing > borderWidth)
+          horizontalPosition += horizontalColumnSpacing - borderWidth - (horizontalColumnSpacing - borderWidth) / 2;
+        else
+          horizontalPosition += std::max(horizontalColumnSpacing, borderWidth);
+      }
+      return result;
+    }
+
+    // positions of points where horizontal borders (between rows) should be drawn
+    std::Vector<i32> getHorizontalBorderPositions(i32 borderWidth, bool borderOnTop) const
+    {
+      // borders are drawn over vertical spacings.
+      // Order of stuff is:
+      // [columnGraphicalSet.topBorder] - topPadding - (cell topPadding - row[i] height - cell bottomPadding) - vertical spacing - (next row)
+
+      if (this.rowHeights.empty())
+        return std::Vector<i32>();
+      std::Vector<i32> result;
+      result.reserve(this.rowHeights.size());
+
+      i32 topCellPadding = this.style.getTopCellPadding();
+      i32 bottomCellPadding = this.style.getBottomCellPadding();
+      const TableStyle::Spacings& verticalSpacing = this.style.getVerticalSpacing();
+      i32 verticalPosition = this.getTopPadding();
+      if (this.bordersToDraw & Table::TOP_BORDER)
+        verticalPosition += topCellPadding;
+
+      if (const ElementImageSet* columnGraphicalSet = this.style.getColumnGraphicalSet())
+        verticalPosition += columnGraphicalSet->getTopBorder();
+      if (borderOnTop)
+        verticalPosition += borderWidth;
+
+      for (u32 i = 0; i < this.rowHeights.size() - 1; ++i)
+      {
+        const i32 verticalRowSpacing = verticalSpacing.getSpacingAfter(i);
+        const i32 extraVerticalRowSpacingHalf = (verticalRowSpacing - borderWidth) / 2;
+        verticalPosition += this.rowHeights[i] + bottomCellPadding;
+        if (extraVerticalRowSpacingHalf > 0)
+          verticalPosition += extraVerticalRowSpacingHalf;
+        result.push_back(verticalPosition);
+        verticalPosition += topCellPadding + borderWidth;
+        if (verticalRowSpacing > borderWidth)
+          verticalPosition += (verticalRowSpacing - borderWidth - extraVerticalRowSpacingHalf);
+      }
+      return result;
+    }
+
+    void tryToDrawVerticalLines(const PaintEvent& paintEvent)
+    {
+      if (!this.drawVerticalLines)
+        return;
+
+      std::Vector<i32> borderPositions = this.getVerticalBorderPositions(1);
+      const Color color = this.style.getVerticalLineColor();
+      for (auto horizontalPosition : borderPositions)
+        paintEvent.graphics()->drawLine(Point(horizontalPosition, 0),
+                                        Point(horizontalPosition, this.getHeight()),
+                                        color);
+    }
+
+    void tryToDrawHorizontalLines(const PaintEvent& paintEvent)
+    {
+      if (!this.drawHorizontalLines &&
+          !this.drawHorizontalLineAfterHeaders)
+        return;
+
+      std::Vector<i32> borderPositions = this.getHorizontalBorderPositions(1, false /* dont drawing line at the top */);
+      const Color color = this.style.getHorizontalLineColor();
+      if (!borderPositions.empty())
+        for (u32 i = 0; i < (this.drawHorizontalLines ? borderPositions.size() : 1); i++)
+          paintEvent.graphics()->drawLine(Point(0, borderPositions[i]),
+                                          Point(this.getWidth(), borderPositions[i]),
+                                          color);
+    }
+
+    // All these functions work with BorderImageSet, i.e. different sprites to what tryToDrawVerticalLines etc. use.
+    // NOTE: used borders override table outer padding or row/column spacing for their use. Cell paddings remain available.
+    void drawBorder(const PaintEvent& paintEvent)
+    {
+      // these are done separately as they are common cases that are more efficient
+      if (this.bordersToDraw == This::FULL_GRID_BORDER)
+      {
+        this.drawBorderGrid(paintEvent);
+        return;
+      }
+      if (this.bordersToDraw == This::OUTER_BORDER)
+      {
+        this.drawOuterBorder(paintEvent);
+        return;
+      }
+
+      // inner lines
+      if (this.bordersToDraw & This::INNER_HORIZONTAL_BORDERS)
+        this.drawInnerHorizontalBorders(paintEvent);
+      if (this.bordersToDraw & This::INNER_VERTICAL_BORDERS)
+        this.drawInnerVerticalBorders(paintEvent);
+      if ((this.bordersToDraw & This::INNER_GRID_BORDER) == This::INNER_GRID_BORDER)
+        this.drawInnerCrosses(paintEvent);
+
+      // outer borders
+      if (this.bordersToDraw & This::TOP_BORDER)
+        this.drawOuterBorderTop(paintEvent);
+      if (this.bordersToDraw & This::RIGHT_BORDER)
+        this.drawOuterBorderRight(paintEvent);
+      if (this.bordersToDraw & This::BOTTOM_BORDER)
+        this.drawOuterBorderBottom(paintEvent);
+      if (this.bordersToDraw & This::LEFT_BORDER)
+        this.drawOuterBorderLeft(paintEvent);
+
+      // corners
+      if ((this.bordersToDraw & (This::TOP_BORDER | This::RIGHT_BORDER)) == (This::TOP_BORDER | This::RIGHT_BORDER))
+        this.drawOuterBorderTopRightCorner(paintEvent);
+      if ((this.bordersToDraw & (This::RIGHT_BORDER | This::BOTTOM_BORDER)) == (This::RIGHT_BORDER | This::BOTTOM_BORDER))
+        this.drawOuterBorderBottomRightCorner(paintEvent);
+      if ((this.bordersToDraw & (This::BOTTOM_BORDER | This::LEFT_BORDER)) == (This::BOTTOM_BORDER | This::LEFT_BORDER))
+        this.drawOuterBorderBottomLeftCorner(paintEvent);
+      if ((this.bordersToDraw & (This::LEFT_BORDER | This::TOP_BORDER)) == (This::LEFT_BORDER | This::TOP_BORDER))
+        this.drawOuterBorderTopLeftCorner(paintEvent);
+
+      // connecting borders to inner lines
+      if ((this.bordersToDraw & (This::INNER_HORIZONTAL_BORDERS | This::RIGHT_BORDER)) == (This::INNER_HORIZONTAL_BORDERS | This::RIGHT_BORDER))
+        this.drawOuterBorderRightTs(paintEvent);
+      if ((this.bordersToDraw & (This::INNER_HORIZONTAL_BORDERS | This::LEFT_BORDER)) == (This::INNER_HORIZONTAL_BORDERS | This::LEFT_BORDER))
+        this.drawOuterBorderLeftTs(paintEvent);
+      if ((this.bordersToDraw & (This::INNER_VERTICAL_BORDERS | This::TOP_BORDER)) == (This::INNER_VERTICAL_BORDERS | This::TOP_BORDER))
+        this.drawOuterBorderTopTs(paintEvent);
+      if ((this.bordersToDraw & (This::INNER_VERTICAL_BORDERS | This::BOTTOM_BORDER)) == (This::INNER_VERTICAL_BORDERS | This::BOTTOM_BORDER))
+        this.drawOuterBorderBottomTs(paintEvent);
+
+      // border under first row
+      if (this.bordersToDraw & This::UNDER_FIRST_ROW_BORDER)
+      {
+        assert((this.bordersToDraw & This::INNER_VERTICAL_BORDERS) == 0); // not supported atm
+        this.drawInnerHorizontalFirstBorder(paintEvent);
+      }
+    } // Draw borders according to flags, using functions below.
+
+    void drawBorderGrid(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.drawInnerGrid(paintEvent, false);
+      this.drawInnerCrosses(paintEvent);
+      this.drawOuterBorder(paintEvent);
+      this.drawOuterBorderTs(paintEvent);
+    } // full grid
+
+    void drawOuterBorder(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      if (this.getSize().width == 0 && this.getSize().height == 0)
+        return;
+      this.style.getBorder()->drawBorder(paintEvent, Point(0, 0), Dimension(this.getWidth(), this.getHeight()));
+    } // complete outer border
+
+    void drawOuterBorderTs(const PaintEvent& paintEvent)
+    {
+      this.drawOuterBorderTopTs(paintEvent);
+      this.drawOuterBorderRightTs(paintEvent);
+      this.drawOuterBorderBottomTs(paintEvent);
+      this.drawOuterBorderLeftTs(paintEvent);
+    } // connectors to inner borders
+
+    void drawOuterBorderTopTs(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+
+      std::Vector<i32> borderPositions = this.getVerticalBorderPositions(this.style.getBorder()->lineWidth);
+      for (auto verticalPosition : borderPositions)
+        this.style.getBorder()->drawTerminal(paintEvent, Point(verticalPosition, 0), BorderImageSet::Terminal::TopT);
+    } // connectors to inner borders
+
+    void drawOuterBorderTop(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawHorizontalLine(paintEvent, Point(0, 0), this.getWidth());
+    } // one border line, with ends
+
+    void drawOuterBorderRightTs(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+
+      std::Vector<i32> borderPositions = this.getHorizontalBorderPositions(this.style.getBorder()->lineWidth, true /* Drawing border on top */);
+      for (auto verticalPosition : borderPositions)
+        this.style.getBorder()->drawTerminal(paintEvent,
+                                             Point(this.getWidth() - this.style.getBorder()->lineWidth, verticalPosition),
+                                             BorderImageSet::Terminal::RightT);
+    } // connectors to inner borders
+
+    void drawOuterBorderRight(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawVerticalLine(paintEvent, Point(this.getWidth() - this.style.getBorder()->lineWidth, 0), this.getHeight());
+    } // one border line, with ends
+
+    void drawOuterBorderBottomTs(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+
+      std::Vector<i32> borderPositions = this.getVerticalBorderPositions(this.style.getBorder()->lineWidth);
+      for (auto verticalPosition : borderPositions)
+        this.style.getBorder()->drawTerminal(paintEvent,
+                                             Point(verticalPosition, this.getHeight() - this.style.getBorder()->lineWidth),
+                                             BorderImageSet::Terminal::BottomT);
+    } // connectors to inner borders
+
+    void drawOuterBorderBottom(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawHorizontalLine(paintEvent, Point(0, this.getHeight() - this.style.getBorder()->lineWidth), this.getWidth());
+    } // one border line, with ends
+
+    void drawOuterBorderLeftTs(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+
+      std::Vector<i32> borderPositions = this.getHorizontalBorderPositions(this.style.getBorder()->lineWidth, true /* Drawing border on top */);
+      for (auto verticalPosition : borderPositions)
+        this.style.getBorder()->drawTerminal(paintEvent, Point(0, verticalPosition), BorderImageSet::Terminal::LeftT);
+    } // connectors to inner borders
+
+    void drawOuterBorderLeft(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawVerticalLine(paintEvent, Point(0, 0), this.getHeight());
+    } // one border line, with ends
+
+    void drawOuterBorderTopLeftCorner(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawTerminal(paintEvent, Point(0, 0), BorderImageSet::Terminal::TopLeftCorner);
+    }
+
+    void drawOuterBorderTopRightCorner(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawTerminal(paintEvent,
+                                           Point(this.getWidth() - this.style.getBorder()->lineWidth, 0),
+                                           BorderImageSet::Terminal::TopRightCorner);
+    }
+
+    void drawOuterBorderBottomRightCorner(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawTerminal(paintEvent,
+                                           Point(this.getWidth() - this.style.getBorder()->lineWidth,
+                                                 this.getHeight() - this.style.getBorder()->lineWidth),
+                                           BorderImageSet::Terminal::BottomRightCorner);
+    }
+
+    void drawOuterBorderBottomLeftCorner(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.style.getBorder()->drawTerminal(paintEvent,
+                                           Point(0, this.getHeight() - this.style.getBorder()->lineWidth),
+                                           BorderImageSet::Terminal::BottomLeftCorner);
+    }
+
+    void drawInnerGrid(const PaintEvent& paintEvent, bool withEnds = true)
+    {
+      if (!this.style.usesBorder())
+        return;
+      this.drawInnerHorizontalBorders(paintEvent, withEnds);
+      this.drawInnerVerticalBorders(paintEvent, withEnds);
+    } // row and column separators
+
+    void drawInnerHorizontalBorders(const PaintEvent& paintEvent, bool withEnds = true)
+    {
+      if (!this.style.usesBorder())
+        return;
+      std::Vector<i32> borderPositions = this.getHorizontalBorderPositions(this.style.getBorder()->lineWidth, this.bordersToDraw & This::TOP_BORDER);
+
+      for (auto verticalPosition : borderPositions)
+        this.style.getBorder()->drawHorizontalLine(paintEvent,
+                                                   Point(0, verticalPosition),
+                                                   this.getWidth(),
+                                                   withEnds ? BorderImageSet::Terminal::LeftEnd : BorderImageSet::Terminal::Empty,
+                                                   withEnds ? BorderImageSet::Terminal::RightEnd : BorderImageSet::Terminal::Empty);
+    } // row separators
+
+    void drawInnerVerticalBorders(const PaintEvent& paintEvent, bool withEnds = true)
+    {
+      if (!this.style.usesBorder())
+        return;
+
+      std::Vector<i32> borderPositions = this.getVerticalBorderPositions(this.style.getBorder()->lineWidth);
+
+      for (auto verticalPosition : borderPositions)
+        this.style.getBorder()->drawVerticalLine(paintEvent,
+                                                 Point(verticalPosition, 0),
+                                                 this.getHeight(),
+                                                 withEnds ? BorderImageSet::Terminal::TopEnd : BorderImageSet::Terminal::Empty,
+                                                 withEnds ? BorderImageSet::Terminal::BottomEnd : BorderImageSet::Terminal::Empty);
+    } // column separators
+
+    void drawInnerCrosses(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder())
+        return;
+
+      std::Vector<i32> horizontalBorderPositions = this.getHorizontalBorderPositions(this.style.getBorder()->lineWidth, true /* Drawing border on top */);
+      std::Vector<i32> verticalBorderPositions = this.getVerticalBorderPositions(this.style.getBorder()->lineWidth);
+
+      for (auto horizontalPosition : horizontalBorderPositions)
+        for (auto verticalPosition : verticalBorderPositions)
+          this.style.getBorder()->drawTerminal(paintEvent, Point(verticalPosition, horizontalPosition), BorderImageSet::Terminal::Cross);
+    } // crosses to correctly connect row and column separators
+
+    void drawInnerHorizontalFirstBorder(const PaintEvent& paintEvent)
+    {
+      if (!this.style.usesBorder() || this.getRowCount() < 2)
+        return;
+
+      i32 firstRowHeight = this.rowHeights[0];
+      i32 verticalPosition = this.getTopPadding() + this.style.getTopCellPadding() + this.style.getBottomCellPadding() + firstRowHeight;
+      if (const ElementImageSet* columnGraphicalSet = this.style.getColumnGraphicalSet())
+        verticalPosition += columnGraphicalSet->getTopBorder();
+
+      this.style.getBorder()->drawHorizontalLine(paintEvent,
+                                                 Point(0, verticalPosition),
+                                                 this.getWidth(),
+                                                 this.bordersToDraw &
+                                                 This::LEFT_BORDER ? BorderImageSet::Terminal::LeftEnd : BorderImageSet::Terminal::None,
+                                                 this.bordersToDraw & This::RIGHT_BORDER ? BorderImageSet::Terminal::RightEnd : BorderImageSet::Terminal::None);
+
+      if (this.bordersToDraw & This::LEFT_BORDER)
+        this.style.getBorder()->drawTerminal(paintEvent, Point(0, verticalPosition), BorderImageSet::Terminal::LeftT);
+      if (this.bordersToDraw & This::RIGHT_BORDER)
+        this.style.getBorder()->drawTerminal(paintEvent,
+                                             Point(this.getWidth() - this.style.getBorder()->lineWidth, verticalPosition),
+                                             BorderImageSet::Terminal::RightT);
+    } // one line between first and second row
+
+    void stretchColumnWidthsToSize(const LayoutingContext& context)
+    {
+      i32 futureWidth = 0;
+      for (u32 i = 0; i < std::min(u32(this.columnWidths.size()), context.childrenCount); ++i)
+      {
+        if (i != 0)
+          futureWidth += std::max(context.horizontalSpacing.getSpacingAfter(i - 1), context.horizontalBorderInnerWidth);
+        futureWidth += this.columnWidths[i] + context.horizontalCellExtraSpace;
+      }
+      futureWidth += this.getHorizontalPaddings();
+      if (this.bordersToDraw & This::LEFT_BORDER)
+        futureWidth += context.borderWidth;
+      if (this.bordersToDraw & This::RIGHT_BORDER)
+        futureWidth += context.borderWidth;
+      bool sizeExtendedByDisallowingSizeDecrease = !this.canDecreaseWidth() && futureWidth < this.getWidth();
+
+      // leave stretching to be the old way, but squashing will be done by the SquashCalculatorAlready
+      if (context.reactionToSetSize && this.getWidth() > futureWidth ||
+          !context.reactionToSetSize && this.style.getMinimalWidth() > futureWidth ||
+          sizeExtendedByDisallowingSizeDecrease)
+      {
+        i32 wantedSize = (context.reactionToSetSize || sizeExtendedByDisallowingSizeDecrease) ? this.getWidth() : this.style.getMinimalWidth();
+        i32 widthDiff = wantedSize - futureWidth;
+        auto stretchableColumns = std::makeUniqueArray<bool>(this.columnWidths.size());
+
+        // for stretching, just one of the cells in the column needs to be stretchable to make the whole column stretchable
+        for (u32 i = 0; i < this.columnWidths.size(); ++i)
+          stretchableColumns[i] = false;
+
+        for (Table::iterator it : TableIterator(this))
+          if (it.widget().isHorizontallyStretchable())
+            stretchableColumns[it.x] = true;
+        i32 stretchableColumnCount = 0;
+        for (u32 i = 0; i < this.columnWidths.size(); ++i)
+          if (stretchableColumns[i])
+            ++stretchableColumnCount;
+        if (stretchableColumnCount > 0)
+        {
+          i32 stretchPerColumn = widthDiff / stretchableColumnCount;
+          for (u32 i = 0; i < this.columnWidths.size(); ++i)
+            if (stretchableColumns[i])
+              this.columnWidths[i] += stretchPerColumn;
+        }
+      }
+      // squashing
+      else if (context.reactionToSetSize && this.getWidth() < futureWidth ||
+               !context.reactionToSetSize && this.style.getMaximalWidth() != 0 && this.style.getMaximalWidth() < futureWidth)
+      {
+        SquashCalculator calculator(GuiDirection::Horizontal);
+        i32 neededSize = this.getContentWidth();
+        const TableStyle::Widths& styleWidths = *this.style.getColumnWidths();
+
+        for (Table::iterator it : TableIterator(this))
+        {
+          if (it.y == 0)
+          {
+            if (it.x != 0)
+              neededSize -= std::max(context.horizontalSpacing.getSpacingAfter(u32(it.x) - 1), context.horizontalBorderInnerWidth);
+            neededSize -= context.horizontalCellExtraSpace;
+            calculator.add(it.widget());
+            if (i32 styleColumnMinimalWidth = styleWidths.getItem(it.x).minimalWidth)
+              calculator.items.back().ensureMinimum(styleColumnMinimalWidth);
+          }
+          else
+            calculator.merge(it.x, it.widget());
+        }
+        neededSize -= this.getHorizontalPaddings();
+        if (this.bordersToDraw & This::LEFT_BORDER)
+          neededSize -= context.borderWidth;
+        if (this.bordersToDraw & This::RIGHT_BORDER)
+          neededSize -= context.borderWidth;
+        calculator.calculate(neededSize);
+        for (u32 i = 0; i < calculator.items.size(); ++i)
+          this.columnWidths[i] = calculator.items[i].resultWithMarginSize;
+      }
+    }
+
+    i32 getBorderWidth() const
+    {
+      if (const BorderImageSet* borderSet = this.style.getBorder())
+       return borderSet->lineWidth;
+      return 0;
+    }
+
+    void resolveColumnWidths(const LayoutingContext& context)
+    {
+      if (this.connector)
+      {
+        if (!this.connector->isResizeResolved())
+          this.connector->resolveResize();
+
+        if (this.dontDecreaseColumnWidths && this.columnWidths.size() == this.getColumnCount())
+        {
+          std::Vector<i32> tempWidths = this.connector->getColumnWidths();
+          for (u32 i = 0; i < tempWidths.size(); ++i)
+            this.columnWidths[i] = std::max(this.columnWidths[i], tempWidths[i]);
+        }
+        else
+          this.columnWidths = this.connector->getColumnWidths();
+      }
+      else
+      {
+        if (this.dontDecreaseColumnWidths && this.columnWidths.size() == this.getColumnCount())
+        {
+          std::Vector<i32> tempWidths = this.getColumnWidths(this.columnCount);
+          for (u32 i = 0; i < tempWidths.size(); ++i)
+            this.columnWidths[i] = std::max(this.columnWidths[i], tempWidths[i]);
+        }
+        else
+          this.columnWidths = this.getColumnWidths(this.columnCount);
+      }
+
+      this.stretchColumnWidthsToSize(context);
+    }
+
+    void resolveRowHeights(const LayoutingContext& context)
+    {
+       this.calculateRowHeights(context);
+
+      // squash vertically
+      {
+        i32 contentHeight = this.calculateContentHeight(context);
+        i32 targetHeight = contentHeight;
+        if (context.reactionToSetSize)
+          targetHeight = this.getContentHeight();
+        else if (i32 maximalHeight = this.style.getMaximalHeight())
+          targetHeight = maximalHeight;
+        if (contentHeight > targetHeight)
+        {
+          SquashCalculator rowSquashingCalculator(GuiDirection::Vertical);
+
+          i32 neededHeight = targetHeight;
+
+          //collect the sizes
+          for (Table::iterator it : TableIterator(this))
+          {
+            if (it.x == 0)
+            {
+              rowSquashingCalculator.add(it.widget());
+              if (it.y != 0)
+                neededHeight -= std::max(context.verticalSpacing.getSpacingAfter(u32(it.y) - 1), context.verticalBorderInnerWidth);
+              neededHeight -= context.verticalCellExtraSpace;
+            }
+            else
+              rowSquashingCalculator.merge(it.widget());
+          }
+
+          // calculate the squashing
+          rowSquashingCalculator.calculate(neededHeight);
+
+          // apply the squashing
+          for (Table::iterator it : TableIterator(this))
+          {
+            i32 originalWidgetWidth = it.widget().getWidth();
+            if (it.widget().getHeight() > rowSquashingCalculator.items[it.y].resultSize)
+              it.widget().setSize(it.widget().getWidth(), rowSquashingCalculator.items[it.y].resultSize, SetSizeInfo(context.setSizeInfo.horizontal, Change::Squashing));
+            if (originalWidgetWidth < it.widget().getWidth() && it.x < i32(this.columnWidths.size()) && it.widget().getWidth() > this.columnWidths[it.x])
+            {
+              this.columnWidths[it.x] = it.widget().getWidth();
+              if (i32 maximalColumnWidth = this.style.getColumnWidths()->getItem(it.x).maximalWidth)
+                this.columnWidths[it.x] = std::min(this.columnWidths[it.x], maximalColumnWidth);
+            }
+          }
+          this.calculateRowHeights(context);
+        }
+      }
+    }
+
+    static i32 sumSpacingsWithOptionalInnerBorder(const TableStyle::Spacings& spacings, i32 maxIndex, i32 optionalInnerBorder)
+    {
+      if (maxIndex <= 0)
+        return 0;
+      if (optionalInnerBorder == 0)
+        return spacings.sumSpacingsBetween(0, i32(maxIndex));
+      if (spacings.uniformSpacing)
+        return maxIndex * std::max(*spacings.uniformSpacing, optionalInnerBorder);
+
+      i32 sum  = 0;
+      const std::Vector<i32>& spacingVector = spacings.getSpacings();
+      for (u32 i = 0; i < u32(maxIndex) && i < spacingVector.size(); ++i)
+        sum += std::max(spacingVector[i], optionalInnerBorder);
+      if (u32(spacingVector.size()) < u32(maxIndex))
+        sum += (u32(maxIndex) - u32(spacingVector.size())) * optionalInnerBorder;
+      return sum;
+    }
+
+  public:
+    TableStyle style;
+
+    static const BorderFlagType NO_BORDER = 0;
+    static const BorderFlagType INNER_VERTICAL_BORDERS = 1 << 0;
+    static const BorderFlagType INNER_HORIZONTAL_BORDERS = 1 << 1;
+    static const BorderFlagType TOP_BORDER = 1 << 2;
+    static const BorderFlagType RIGHT_BORDER = 1 << 3;
+    static const BorderFlagType BOTTOM_BORDER = 1 << 4;
+    static const BorderFlagType LEFT_BORDER = 1 << 5;
+    static const BorderFlagType UNDER_FIRST_ROW_BORDER = 1 << 6; // underline under title row
+    static const BorderFlagType INNER_GRID_BORDER = This::INNER_VERTICAL_BORDERS | This::INNER_HORIZONTAL_BORDERS;
+    static const BorderFlagType OUTER_BORDER = This::TOP_BORDER | This::RIGHT_BORDER | This::BOTTOM_BORDER | This::LEFT_BORDER;
+    static const BorderFlagType FULL_GRID_BORDER = This::INNER_GRID_BORDER | This::OUTER_BORDER;
+
+    BorderFlagType bordersToDraw = This::NO_BORDER;
+  private:
+    bool verticalCentering = true;
+    bool drawVerticalLines = false; // If vertical lines dividing individual columns should be drawn
+    bool drawHorizontalLines = false;
+    bool drawHorizontalLineAfterHeaders = false; // only draw line under headers row
+    bool unifyWidth = false;
+    TableConnector* connector = nullptr;
+  protected:
+    std::Vector<Widget*> visibleChildren;
+  public:
+    std::Vector<i32> columnWidths;
+    std::Vector<i32> rowHeights;
+  protected:
+    bool dontDecreaseColumnWidths = false;
+    bool hasHeaders = false;
+    u32 columnCount = 1;
+  };
+}
+
+namespace agui
+{
+  TableStyle Table::defaultStyle;
+}

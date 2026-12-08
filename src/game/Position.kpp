@@ -1,0 +1,321 @@
+// The rules of Go, as far as an editor needs them: a board of stones, what
+// a move captures, and how a record's moves and set-up stones add up to the
+// position at any point of it. No window, no input, no drawing.
+//
+// The rules are the lenient ones SGF itself allows: a record may contain a
+// suicide (the group comes off the board) or a move onto an occupied point
+// (the stone replaces what was there). The editor refuses to *play* those --
+// see Game -- but a file that has them still opens, and an edit further back
+// can leave a later move on a stone, which Game lists for putting right.
+
+enum class Stone : u8 { None, Black, White };
+
+constexpr Stone Opponent(Stone s) { return s == Stone::Black ? Stone::White : s == Stone::White ? Stone::Black : Stone::None; }
+
+struct Point {
+  i32 x = -1;
+  i32 y = -1;
+
+  bool valid() const { return this.x >= 0 && this.y >= 0; }
+  bool operator==(const Point&) const = default;
+};
+
+// SGF's coordinates: a letter per axis, a-z then A-Z, so boards up to 52.
+inline constexpr i32 MAX_BOARD = 52;
+
+  // nullopt unless it is two coordinate letters
+
+// A move's value: a point, or a pass -- B[] in FF[4], and B[tt] on boards up
+// to 19, which older programs write.
+
+// A point list, with FF[4]'s compressed rectangles ("aa:cc") spelled out.
+
+// Where the move goes on screen and in the move list: "Q16", letters left to
+// right skipping I, numbers from the bottom. Boards wider than 25 run out of
+// letters, and get numbers across as well.
+
+// Star points, for drawing the board.
+
+// Where handicap stones go, for `count` stones. Only the standard placements
+// on boards with room for them; empty otherwise.
+
+class Position {
+public:
+  implicit Position(i32 width = 19, i32 height = 19)
+      : w(std::clamp(width, 1, MAX_BOARD))
+      , h(std::clamp(height, 1, MAX_BOARD))
+      , stones(usize(this.w) * usize(this.h), Stone::None)
+      , origins(this.stones.size(), nullptr)
+      , numbers(this.stones.size(), 0)
+  {}
+
+  i32 width() const { return this.w; }
+  i32 height() const { return this.h; }
+  bool  inside(Point p) const { return p.x >= 0 && p.y >= 0 && p.x < this.w && p.y < this.h; }
+  Stone at(Point p) const { return this.stones[this.index(p)]; }
+
+  // The node that put the stone at `p` there -- a move, or the set-up that
+  // added it -- and that move's number (0 for set-up). Null where there is no
+  // stone. This is what lets a stone on the board be traced to where it came
+  // from, to move it or to number it.
+  const sgf::Node* origin(Point p) const { return this.origins[this.index(p)]; }
+  i32              moveNumberAt(Point p) const { return this.numbers[this.index(p)]; }
+
+  // Stones each side has taken off the board.
+  i32 captures(Stone by) const { return by == Stone::Black ? this.blackCaptures : this.whiteCaptures; }
+
+  // A set-up stone, or None to clear the point. Captures nothing.
+  void set(Point p, Stone s, const sgf::Node* origin = nullptr)
+  {
+    if (!this.inside(p)) return;
+    const usize i   = this.index(p);
+    this.stones[i]  = s;
+    this.origins[i] = s == Stone::None ? nullptr : origin;
+    this.numbers[i] = 0;
+    this.ko = {};
+  }
+
+  // Plays `color` at `p`: opponent groups left without a liberty come off,
+  // then the played group itself if it has none. Returns the stones taken.
+  // Assumes `p` is on the board; an occupied point is overwritten.
+  i32 play(Point p, Stone color, const sgf::Node* origin = nullptr, i32 moveNumber = 0)
+  {
+    const usize i   = this.index(p);
+    this.stones[i]  = color;
+    this.origins[i] = origin;
+    this.numbers[i] = moveNumber;
+
+    i32 taken = 0;
+    Point lastTaken;
+    std::Vector<Point> group;
+    for (i32 d = 0; d < 4; ++d) {
+      const Point n{ p.x + DX[d], p.y + DY[d] };
+      if (!this.inside(n) || this.at(n) != Opponent(color)) continue;
+      if (!this.groupHasLiberty(n, group)) {
+        taken += this.removeGroup(group);
+        lastTaken = n;
+      }
+    }
+    (color == Stone::Black ? this.blackCaptures : this.whiteCaptures) += taken;
+
+    // Suicide: the move's own group comes off, and counts for the other side.
+    if (!this.groupHasLiberty(p, group)) {
+      (color == Stone::Black ? this.whiteCaptures : this.blackCaptures) += this.removeGroup(group);
+      this.ko = {};
+      return taken;
+    }
+
+    // A ko: one stone took one stone, and now stands alone with that point as
+    // its only liberty -- so taking it straight back would repeat the position.
+    this.ko = {};
+    if (taken == 1 && group.size() == 1) {
+      i32 liberties = 0;
+      for (i32 d = 0; d < 4; ++d) {
+        const Point n{ p.x + DX[d], p.y + DY[d] };
+        if (this.inside(n) && this.at(n) == Stone::None) ++liberties;
+      }
+      if (liberties == 1) this.ko = lastTaken;
+    }
+    return taken;
+  }
+
+  // Would the move take nothing and leave its own group without a liberty?
+  bool isSuicide(Point p, Stone color) const
+  {
+    // A move that captures always keeps its stone -- the captured stones leave
+    // it a liberty -- so the stone being gone afterwards is exactly suicide.
+    Position trial = this;
+    trial.play(p, color);
+    return trial.at(p) == Stone::None;
+  }
+
+  // The point a ko forbids retaking right now, if the last move was a single
+  // stone capturing a single stone. Invalid when there is none.
+  Point koPoint() const { return this.ko; }
+
+private:
+  usize index(Point p) const { return usize(p.y) * usize(this.w) + usize(p.x); }
+
+  // Fills `group` with the stones connected to `p` and returns whether any of
+  // them touches an empty point.
+  bool groupHasLiberty(Point p, std::Vector<Point>& group) const
+  {
+    group.clear();
+    const Stone color = this.at(p);
+    std::Vector<bool> seen(this.stones.size(), false);
+    std::Vector<Point> open{ p };
+    seen[this.index(p)] = true;
+    bool liberty = false;
+
+    while (!open.empty()) {
+      const Point q = open.back();
+      open.pop_back();
+      group.push_back(q);
+      for (i32 d = 0; d < 4; ++d) {
+        const Point n{ q.x + DX[d], q.y + DY[d] };
+        if (!this.inside(n)) continue;
+        const usize i = this.index(n);
+        if (this.stones[i] == Stone::None) liberty = true;
+        else if (this.stones[i] == color && !seen[i]) {
+          seen[i] = true;
+          open.push_back(n);
+        }
+      }
+    }
+    return liberty;
+  }
+
+  i32  removeGroup(const std::Vector<Point>& group)
+  {
+    for (Point q : group) {
+      const usize i   = this.index(q);
+      this.stones[i]  = Stone::None;
+      this.origins[i] = nullptr;
+      this.numbers[i] = 0;
+    }
+    return i32(group.size());
+  }
+
+  i32 w;
+  i32 h;
+  std::Vector<Stone>            stones;
+  std::Vector<const sgf::Node*> origins;
+  std::Vector<i32>              numbers;
+  i32   blackCaptures = 0;
+  i32   whiteCaptures = 0;
+  Point ko;
+};
+
+private constexpr i32 DX[4] = { 1, -1, 0, 0 };
+private constexpr i32 DY[4] = { 0, 0, 1, -1 };
+
+private i32 CoordinateValue(char c)
+{
+  if (c >= 'a' && c <= 'z') return c - 'a';
+  if (c >= 'A' && c <= 'Z') return c - 'A' + 26;
+  return -1;
+}
+
+private char CoordinateLetter(i32 v) { return v < 26 ? char('a' + v) : char('A' + v - 26); }
+
+// How far in from the edge the star points and handicap stones sit: the
+// fourth line on a big board, the third on a small one.
+private i32 StarLine(i32 size) { return size >= 13 ? 3 : 2; }
+
+  // namespace
+
+// ---------------------------------------------------------------- points
+
+std::String ToSgf(Point p)
+{
+  std::String text;
+  text.push_back(CoordinateLetter(p.x));
+  text.push_back(CoordinateLetter(p.y));
+  return text;
+}
+
+std::Optional<Point> FromSgf(std::StringView text)
+{
+  if (text.size() != 2) return std::nullopt;
+  const i32 x = CoordinateValue(text[0]);
+  const i32 y = CoordinateValue(text[1]);
+  if (x < 0 || y < 0) return std::nullopt;
+  return Point{ x, y };
+}
+
+bool IsPass(std::StringView value, i32 width, i32 height)
+{
+  return value.empty() || (value == "tt" && width <= 19 && height <= 19);
+}
+
+std::Vector<Point> PointList(const std::Vector<std::String>& values)
+{
+  std::Vector<Point> points;
+  for (const std::String& v : values) {
+    if (v.size() == 5 && v[2] == ':') {
+      const std::Optional<Point> a = FromSgf(std::StringView(v).substr(0, 2));
+      const std::Optional<Point> b = FromSgf(std::StringView(v).substr(3, 2));
+      if (!a || !b) continue;
+      for (i32 y = std::min(a->y, b->y); y <= std::max(a->y, b->y); ++y)
+        for (i32 x = std::min(a->x, b->x); x <= std::max(a->x, b->x); ++x) points.push_back(Point{ x, y });
+    } else if (const std::Optional<Point> p = FromSgf(v)) {
+      points.push_back(*p);
+    }
+  }
+  return points;
+}
+
+std::String ColumnName(i32 x, i32 width)
+{
+  // A-T without I, the way Go boards have always been lettered. Past Z the
+  // letters run out, so wide boards are numbered across instead.
+  if (width > 25) return toStringAsStd(x + 1);
+  const char letter = char('A' + x + (x >= 8 ? 1 : 0));
+  return std::String(1, letter);
+}
+
+std::String RowName(i32 y, i32 height) { return toStringAsStd(height - y); }
+
+std::String DisplayName(Point p, i32 width, i32 height)
+{
+  if (width > 25) return ColumnName(p.x, width) + "-" + RowName(p.y, height);
+  return ColumnName(p.x, width) + RowName(p.y, height);
+}
+
+std::Vector<Point> StarPoints(i32 width, i32 height)
+{
+  if (width < 7 || height < 7) return {};
+
+  const auto lines = [](i32 size) {
+    const i32 e = StarLine(size);
+    std::Vector<i32> at{ e, size - 1 - e };
+    // The middle line gets them too where there is one, but only a big board
+    // has room for all three on a side; 9 and 13 have just the one in the
+    // centre.
+    if (size % 2 == 1) at.push_back(size / 2);
+    return at;
+  };
+  const std::Vector<i32> xs = lines(width);
+  const std::Vector<i32> ys = lines(height);
+
+  std::Vector<Point> points;
+  for (i32 x : xs) {
+    for (i32 y : ys) {
+      const bool centreX = width % 2 == 1 && x == width / 2;
+      const bool centreY = height % 2 == 1 && y == height / 2;
+      const bool side    = centreX != centreY;
+      if (side && (width < 15 || height < 15)) continue;
+      points.push_back(Point{ x, y });
+    }
+  }
+  return points;
+}
+
+std::Vector<Point> HandicapPoints(i32 count, i32 width, i32 height)
+{
+  if (count < 2 || count > 9 || width < 7 || height < 7) return {};
+  const bool middles = width % 2 == 1 && height % 2 == 1 && width >= 9 && height >= 9;
+  if (count > 4 && !middles) return {};
+
+  const i32 ex = StarLine(width), ey = StarLine(height);
+  const i32 left = ex, right = width - 1 - ex, top = ey, bottom = height - 1 - ey;
+  const i32 cx = width / 2, cy = height / 2;
+
+  // The traditional order: the corners from top right round, then the
+  // centre when the count is odd, then the sides.
+  std::Vector<Point> points{ { right, top }, { left, bottom } };
+  if (count >= 3) points.push_back(Point{ right, bottom });
+  if (count >= 4) points.push_back(Point{ left, top });
+  if (count >= 6) {
+    points.push_back(Point{ left, cy });
+    points.push_back(Point{ right, cy });
+  }
+  if (count >= 8) {
+    points.push_back(Point{ cx, top });
+    points.push_back(Point{ cx, bottom });
+  }
+  if (count % 2 == 1 && count >= 5) points.push_back(Point{ cx, cy });
+  return points;
+}
+
+// ---------------------------------------------------------------- position

@@ -1,0 +1,4 @@
+/** Platform clipboard access used by TextBox. Agui only declares these; the back end defines them. */
+namespace agui::SystemClipboard
+{
+}

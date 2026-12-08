@@ -1,0 +1,600 @@
+namespace agui
+{
+  /** Allows flexible text rendering.
+   * Allows rendering an area of text using alignment.
+   * Also allows rendering a single line of text with an ellipsis (...). */
+  class ResizableText final
+  {
+  public:
+    enum class Result
+    {
+      Success,
+      ExceededMaxHeight
+    };
+
+    /** Splits the text into lines that respect the maxWidth parameter and newline characters. */
+    static Result multiMakeLines(const Font* font,
+                                 const std::String& text,
+                                 std::Vector<std::String>& textRows,
+                                 i32 maxWidth = std::Limits<i32>::max(),
+                                 i32 maxHeight = std::Limits<i32>::max())
+    {
+      std::Vector<std::StringView> tmp;
+      Result retval = This::multiMakeLinesStrView(font, text, tmp, maxWidth, maxHeight);
+      textRows.clear();
+      textRows.reserve(tmp.size());
+      for (auto& str : tmp)
+        textRows.emplace_back(str);
+
+      return retval;
+    }
+
+    static Result multiMakeLinesStrView(const Font* font,
+                                        const std::String& text,
+                                        std::Vector<std::StringView>& textRows,
+                                        i32 maxWidth = std::Limits<i32>::max(),
+                                        i32 maxHeight = std::Limits<i32>::max(),
+                                        RichTextData* richTextData = nullptr)
+    {
+      textRows.clear();
+
+      std::Vector<std::StringView> splitByNewline;
+      ResizableText::splitNewlinesOnly(text, splitByNewline);
+      i32 heightSoFar = 0;
+
+      for (const auto& line : splitByNewline)
+      {
+        std::StringView currentlySplitting = line;
+        usize currentUTF8Length = UTF8::length(currentlySplitting);
+
+        while (true)
+        {
+          // This assert is useful in finding issues but is unreasonably slow in debug when always enabled
+          // assert(UTF8::length(currentlySplitting) == currentUTF8Length);
+          std::StringView splitOff = currentlySplitting;
+          // This doesn't need to wrap when maxWidth == ::max()
+          // Even if theoretically there was enough text to wrap at that length.. no monitor in existence can ever show it.
+          if (maxWidth != std::Limits<i32>::max())
+            splitOff = ResizableText::simpleWrapTextUnsafe(currentlySplitting, currentUTF8Length, richTextData, font, maxWidth);
+          usize emptySpacesSkipped = 0;
+
+          // align split to nearest word boundary
+          if (splitOff.size() != currentlySplitting.size())
+          {
+            std::StringView original = splitOff;
+
+            while(!splitOff.empty() && !::isspace(static_cast<u8>(splitOff[splitOff.size() - 1])) && splitOff.back() != ']')
+              splitOff = splitOff.substr(0, splitOff.size() - 1);
+
+            usize originalSizeAfterSpaceFound = splitOff.size();
+
+            // remove empty space after splitting lines
+            while(!splitOff.empty() && ::isspace(static_cast<u8>(splitOff[splitOff.size() - 1])))
+            {
+              splitOff = splitOff.substr(0, splitOff.size() - 1);
+              ++emptySpacesSkipped;
+            }
+
+            if (splitOff.empty())
+            {
+              if (emptySpacesSkipped > 0 && emptySpacesSkipped == originalSizeAfterSpaceFound)
+              {
+                currentUTF8Length -= UTF8::length(splitOff) + emptySpacesSkipped;
+                currentlySplitting = currentlySplitting.substr(emptySpacesSkipped, currentlySplitting.size() - emptySpacesSkipped);
+                continue; // only spaces in this splitoff
+              }
+              emptySpacesSkipped = 0;
+              splitOff = original;
+            }
+          }
+
+          textRows.push_back(splitOff);
+
+          if (richTextData)
+            heightSoFar += richTextData->lineHeight;
+          else
+            heightSoFar += font->getLineHeight();
+
+          if (heightSoFar > maxHeight)
+            return Result::ExceededMaxHeight;
+
+          if (splitOff.size() == currentlySplitting.size())
+            break;
+
+          currentUTF8Length -= UTF8::length(splitOff) + emptySpacesSkipped;
+          currentlySplitting = currentlySplitting.substr(splitOff.size() + emptySpacesSkipped, currentlySplitting.size() - splitOff.size() - emptySpacesSkipped);
+        }
+      }
+
+      return Result::Success;
+    }
+
+    // returns the portion of text that fits in maxWidth
+    static std::StringView simpleWrapText(std::StringView text, RichTextData* richTextData, const Font* font, i32 maxWidth)
+    {
+      return ResizableText::simpleWrapTextUnsafe(text, UTF8::length(text), richTextData, font, maxWidth);
+    }
+
+    static std::StringView simpleWrapTextUnsafe(std::StringView text, usize maxLength, RichTextData* richTextData, const Font* font, i32 maxWidth)
+    {
+      if (!richTextData)
+      {
+        usize result = font->getWrapIndex(text, maxWidth);
+        if (result == 0 && !text.empty())
+          UTF8::bringToNextUnichar(result, text);
+        return text.substr(0, result);
+      }
+
+      usize minLength = 0;
+      // maxWidth/2 characters probably won't fit on a line, so use it as top estimate for line lenght; improves perfomance for longer strings
+      usize nextGuessLength = std::min(maxLength / 2, usize(maxWidth) / 2);
+
+      // binary search to close by
+      while (maxLength - minLength > 1)
+      {
+        usize byteIndex = 0;
+        for (usize i = 0; i < nextGuessLength; i++)
+          UTF8::bringToNextUnichar(byteIndex, text);
+
+        std::StringView currentString(text.data(), byteIndex);
+
+        i32 width = font->getRichTextHandler()->getRichTextWidth(currentString, richTextData, font);
+
+        if (width > maxWidth)
+          maxLength = nextGuessLength;
+        else
+          minLength = nextGuessLength;
+
+        nextGuessLength = minLength + ((maxLength - minLength) / 2);
+      }
+
+      // linear search the (small) range found by binary search
+      {
+        usize splitLength = minLength;
+
+        usize byteIndex = 0;
+        for (usize i = 0; i < splitLength; i++)
+          UTF8::bringToNextUnichar(byteIndex, text);
+
+        while (splitLength <= maxLength)
+        {
+          usize lastByteIndex = byteIndex;
+          usize lastSplitLength = splitLength;
+
+          splitLength++;
+          UTF8::bringToNextUnichar(byteIndex, text);
+          std::StringView currentString(text.data(), byteIndex);
+
+          i32 width = font->getRichTextHandler()->getRichTextWidth(currentString, richTextData, font);
+
+          if (width > maxWidth)
+          {
+            splitLength = lastSplitLength;
+            byteIndex = lastByteIndex;
+            break;
+          }
+        }
+
+        // if requested width can't even fit the first character, return the first character anyway
+        if (splitLength == 0 && !text.empty())
+        {
+          splitLength++;
+          UTF8::bringToNextUnichar(byteIndex, text);
+
+          std::StringView singleChar = text.substr(0, byteIndex);
+          std::StringView fixedSubstr = font->getRichTextHandler()->fixNondivisibleSubstring(singleChar, richTextData, font);
+          assert(singleChar.data() == fixedSubstr.data()); // the substring start shouldn't need fixing, otherwise "text" already starts in middle of valid rich-text tag
+          byteIndex = fixedSubstr.length();
+        }
+
+        return text.substr(0, byteIndex);
+      }
+    }
+
+    static void splitNewlinesOnly(std::StringView text, std::Vector<std::StringView>& result)
+    {
+        result.clear();
+
+        usize lastByteIndex = 0;
+        usize byteIndex = 0;
+
+        while (true)
+        {
+          // currentString initialized to point into text.data() even when empty
+          // so that line.data() can always be used for pointer arithmetic
+          std::StringView currentString = std::StringView(text.data() + byteIndex, 0);
+          std::StringView character;
+
+          while (true)
+          {
+            lastByteIndex = byteIndex;
+            usize characterLength = UTF8::bringToNextUnichar(byteIndex, text);
+
+            character = std::StringView(text.data() + lastByteIndex, characterLength);
+
+            if (character.empty() || character == "\n")
+              break;
+
+            assert(currentString.data() + currentString.length() == character.data());
+            currentString = std::StringView(currentString.data(), currentString.length() + character.length());
+          }
+
+          result.push_back(currentString);
+
+          if (character.empty())
+            return;
+        }
+    }
+
+    /** Ignores newline characters and adds an ellipsis if requested while respecting maxWidth. */
+    static void singleMakeLines(const Font* font,
+                                const std::String& text, std::String& result,
+                                i32 maxWidth,
+                                RichTextSetting richTextSetting)
+    {
+      result.clear();
+
+      std::String copy = text;
+      std::replace(copy.begin(), copy.end(), '\n', ' ');
+
+      if (maxWidth == std::Limits<i32>::max() ||
+          font->getTextWidth(copy, richTextSetting) <= maxWidth)
+      {
+        result = std::move(copy);
+        return;
+      }
+
+      maxWidth -= font->getTextWidth(std::String("..."), RichTextSetting::Disabled);
+
+      std::UniquePtr<RichTextData> richTextData;
+      if (richTextSetting != RichTextSetting::Disabled)
+        font->getRichTextHandler()->getTextDrawSections(copy, font, richTextSetting, richTextData);
+
+      std::StringView wrappedResult = This::simpleWrapText(copy, richTextData.get(), font, maxWidth);
+      usize deleteStart = UTF8::length(wrappedResult);
+      usize deleteEnd = UTF8::length(copy);
+
+      if (richTextData)
+        result = font->getRichTextHandler()->deleteChars(
+              copy,
+              richTextData.get(),
+              0,
+              agui::Point(i32(deleteStart), i32(deleteEnd)),
+              TextMoveDirection::Backwards, TextMoveType::SingleChar // these aren't really significant here
+         ).newText;
+      else
+        result = font->getRichTextHandler()->agui::RichTextHandler::deleteChars(
+              copy,
+              richTextData.get(),
+              0,
+              agui::Point(i32(deleteStart), i32(deleteEnd)),
+              TextMoveDirection::Backwards, TextMoveType::SingleChar
+         ).newText;
+
+      result << "...";
+    }
+
+    static void drawUnderline(Graphics* graphics, std::StringView text, const Font* font, const Color& color, i32 textX, i32 textY, RichTextSetting richTextSetting)
+    {
+      i32 lineWidth = font->getTextWidth(text, richTextSetting);
+      graphics->drawLine(Point(textX, textY + font->getAscent() + ResizableText::getUnderlineOffset()),
+                         Point(textX + lineWidth, textY + font->getAscent() + ResizableText::getUnderlineOffset()),
+                         color,
+                         ResizableText::getUnderlineThickness());
+    }
+
+    static i32 getUnderlineOffset() { return 2; } // Eventually we will take into account GUI scale and font size.
+    static f32 getUnderlineThickness() { return 1.0f; }
+
+    static void drawTextArea(Graphics* graphics,
+                             const Font* font,
+                             const Rectangle& area,
+                             const Color& color,
+                             const ResizableText& resizableText,
+                             HorizontalAlign horizontalAlign,
+                             VerticalAlign verticalAlign,
+                             UnderlineText underlined,
+                             const TextHighlightErrorColors& highlightColors)
+    {
+      i32 curPosX = area.getLeft();
+      i32 curPosY = area.getTop();
+
+      const std::Vector<std::StringView>& lines = resizableText.lines();
+
+      i32 lineHeight;
+      if (resizableText.getRichTextData())
+        lineHeight = resizableText.getRichTextData()->lineHeight;
+      else
+        lineHeight = font->getLineHeight();
+
+      i32 lagHeight = area.height - (lineHeight * (i32)lines.size());
+      i32 verticalOffset = 0;
+
+      if (verticalAlign == VerticalAlign::Center)
+        verticalOffset = (lagHeight / 2);
+
+      else if (verticalAlign == VerticalAlign::Bottom)
+        verticalOffset = lagHeight;
+
+      if (verticalOffset < 0)
+        verticalOffset = 0;
+
+      //std::Vector<std::Pair<size_t, Point>> linePositions;
+      graphics->scratchLinePositions.clear();
+
+      for (usize i = 0; i < lines.size(); ++i)
+      {
+        if (horizontalAlign == HorizontalAlign::Left)
+          curPosX = area.getLeft();
+        else
+        {
+          i32 wordWidth = 0;
+          if (resizableText.getRichTextData())
+            wordWidth = font->getSubstringWidth(lines[i], *resizableText.getRichTextData(), resizableText.getRichTextSetting());
+          else
+            wordWidth = font->getTextWidth(lines[i], resizableText.getRichTextSetting());
+
+          i32 lagWidth = area.width - wordWidth;
+          if (horizontalAlign == HorizontalAlign::Right)
+            curPosX = area.getLeft() + lagWidth - 2;
+          else if (horizontalAlign == HorizontalAlign::Center)
+            curPosX = area.getLeft() + (lagWidth / 2);
+          else
+            assert(false /* unknown horizontalAlign value */);
+        }
+
+        if (curPosY > area.getBottom() - lineHeight && i > 0)
+          break;
+
+        if (resizableText.getRichTextData())
+          graphics->scratchLinePositions.emplace_back(i, Point(curPosX, curPosY + verticalOffset));
+        else
+        {
+          graphics->drawText(Point(curPosX, curPosY + verticalOffset),
+                             std::String(resizableText.lines()[i]), color, font, RichTextSetting::Disabled, HorizontalAlign::Left);
+          if (bool(underlined))
+            ResizableText::drawUnderline(graphics, lines[i], font, color, curPosX, curPosY + verticalOffset, resizableText.getRichTextSetting());
+        }
+
+        curPosY += lineHeight;
+      }
+
+      if (resizableText.getRichTextData())
+      {
+        std::Vector<std::Pair<usize, Point>> linePositionsCopy;
+        if (bool(underlined))
+          linePositionsCopy = graphics->scratchLinePositions;
+
+        graphics->drawTextLines(resizableText, graphics->scratchLinePositions, font, color, highlightColors);
+        for (const auto& line : linePositionsCopy)
+          ResizableText::drawUnderline(graphics, lines[line.first], font, color, line.second.x, line.second.y, resizableText.getRichTextSetting());
+      }
+    }
+
+    enum class Ellipsis { True, False };
+
+    static void drawTextArea(Graphics* graphics,
+                             const Font* font,
+                             const Rectangle& area,
+                             const Color& color,
+                             const std::String& text,
+                             HorizontalAlign horizontalAlign,
+                             VerticalAlign verticalAlign,
+                             RichTextSetting richTextSetting,
+                             Ellipsis ellipsis = Ellipsis::False,
+                             UnderlineText underlined = UnderlineText::False,
+                             const TextHighlightErrorColors& highlightColors = TextHighlightErrorColors::defaults(),
+                             HighlightedText highlighted = HighlightedText::False)
+    {
+      i32 x = area.getLeft();
+      i32 y = area.getTop();
+
+      i32 lagHeight = area.height - font->getLineHeight();
+      if (verticalAlign == VerticalAlign::Center)
+        y += (lagHeight / 2);
+
+      else if (verticalAlign == VerticalAlign::Bottom)
+        y += lagHeight;
+
+      if (horizontalAlign == HorizontalAlign::Left && ellipsis != Ellipsis::True)
+        x = area.getLeft();
+      else
+      {
+        i32 wordWidth = font->getTextWidth(text, richTextSetting);
+        if (wordWidth > area.width && ellipsis == Ellipsis::True)
+        {
+          std::String modifiedText;
+          ResizableText::singleMakeLines(font, text, modifiedText, area.getWidth(), richTextSetting);
+          graphics->drawText(Point(x, y), modifiedText, color, font, richTextSetting, agui::HorizontalAlign::Left, highlightColors, highlighted);
+          if (bool(underlined))
+            ResizableText::drawUnderline(graphics, modifiedText, font, color, x, y, richTextSetting);
+          return;
+        }
+        i32 lagWidth = area.width - wordWidth;
+
+        if (horizontalAlign == HorizontalAlign::Right)
+          x = area.getLeft() + lagWidth;
+        else if (horizontalAlign == HorizontalAlign::Center)
+          x = area.getLeft() + (lagWidth / 2);
+        else // align left
+          x = area.getLeft();
+      }
+
+      graphics->drawText(Point(x, y), text, color, font, richTextSetting, HorizontalAlign::Left, highlightColors, highlighted);
+      if (bool(underlined))
+        ResizableText::drawUnderline(graphics, text, font, color, x, y, richTextSetting);
+    }
+
+    ResizableText(const Font* font, RichTextSetting richTextSetting)
+      : richTextSetting(richTextSetting)
+      , lastFont(font)
+    {}
+    ResizableText(const ResizableText&) = delete;
+    ~ResizableText();
+
+    void setRichTextSetting(RichTextSetting richTextSetting)
+    {
+      if (this.richTextSetting == richTextSetting)
+        return;
+
+      this.richTextSetting = richTextSetting;
+      if (this.richTextSetting == RichTextSetting::Disabled)
+        this.richTextData.reset();
+      this.rowsStale = true;
+    }
+
+    void setString(std::String&& data, const Font* font, i32 maxWidth, i32 maxHeight)
+    {
+      this.textLength = -1;
+      this.data = std::move(data);
+      this.rowsStale = true;
+
+      this.lastFont = font;
+      this.lastLineHeight = font->getLineHeight();
+      this.lastMaxWidth = maxWidth;
+      this.lastMaxHeight = maxHeight;
+    }
+
+    void setString(std::String&& data)
+    {
+      this.setString(std::move(data), this.lastFont, this.lastMaxWidth, this.lastMaxHeight);
+    }
+
+    void refresh(const Font* font, i32 maxWidth, i32 maxHeight)
+    {
+      if (font != this.lastFont ||
+          font->getLineHeight() != this.lastLineHeight ||
+          maxWidth != this.lastMaxWidth ||
+          maxHeight != this.lastMaxHeight)
+      {
+        this.rowsStale = true;
+        this.lastFont = font;
+        this.lastLineHeight = font->getLineHeight();
+        this.lastMaxWidth = maxWidth;
+        this.lastMaxHeight = maxHeight;
+      }
+    }
+
+    Result getLinebreakResult() const
+    {
+      this.lines();
+      return this.lastResult;
+    }
+
+    i32 getMaxRowWidth() const
+    {
+      i32 result = 0;
+      for (u32 i = 0; i < this.lines().size(); ++i)
+        result = std::max(result, this.getRowWidth(i));
+      return result;
+    }
+
+    i32 getSubstringWidth(i32 row, i32 caretPosition) const
+    {
+      const auto& lines = this.lines();
+
+      if (row < 0 || row >= i32(lines.size()))
+        return 0;
+
+      if (this.richTextData)
+        return this.lastFont->getRichTextHandler()->getSubstringWidth(lines[row], caretPosition, this.richTextData.get(), this.lastFont);
+      return this.lastFont->getSubstringWidth(lines[row], caretPosition, RichTextSetting::Disabled);
+    }
+
+    i32 getColumnIndexFromPixelPosition(i32 row, i32 x) const
+    {
+      const auto& lines = this.lines();
+
+      if (row < 0 || row >= i32(lines.size()))
+        return 0;
+
+      if (this.richTextData)
+        return this.lastFont->getRichTextHandler()->getColumnIndexFromPixelPosition(lines[row], this.richTextData.get(), x, this.lastFont);
+      else
+        return this.lastFont->getStringIndexFromPosition(lines[row], x, RichTextSetting::Disabled);
+    }
+
+    i32 getRowWidth(i32 row) const
+    {
+      const auto& lines = this.lines();
+
+      if (row < 0 || row >= i32(lines.size()))
+        return 0;
+
+      if (this.richTextData)
+        return this.lastFont->getRichTextHandler()->getRichTextWidth(lines[row], this.richTextData.get(), this.lastFont);
+      return this.lastFont->getTextWidth(lines[row], RichTextSetting::Disabled);
+    }
+
+    i32 getTextLength() const
+    {
+      if (this.textLength == -1)
+        this.textLength = static_cast<i32>(UTF8::length(this.data));
+
+      return this.textLength;
+    }
+
+    i32 getCursorMoveIndex(i32 currentIndex, TextMoveDirection direction, TextMoveType moveType)
+    {
+      this.lines();
+
+      if (this.richTextData)
+        return this.lastFont->getRichTextHandler()->getCursorMoveIndex(this.data, this.richTextData.get(), currentIndex, direction, moveType);
+      else
+        return this.lastFont->agui::Font::getRichTextHandler()->getCursorMoveIndex(this.data, nullptr, currentIndex, direction, moveType);
+    }
+
+    RichTextHandler::DeleteCharsResult deleteChars(i32 currentIndex, Point selection, TextMoveDirection direction, TextMoveType moveType)
+    {
+      this.lines();
+
+      if (this.richTextData)
+        return this.lastFont->getRichTextHandler()->deleteChars(this.data, this.richTextData.get(), currentIndex, selection, direction, moveType);
+      return this.lastFont->agui::Font::getRichTextHandler()->deleteChars(this.data, nullptr, currentIndex, selection, direction, moveType);
+    }
+
+    const std::String& str() const { return this.data; }
+
+    const std::Vector<std::StringView>& lines() const
+    {
+      if (this.rowsStale)
+      {
+        if (this.richTextSetting != RichTextSetting::Disabled)
+          this.lastFont->getRichTextHandler()->getTextDrawSections(this.data, this.lastFont, this.richTextSetting, this.richTextData);
+
+        this.lastResult = This::multiMakeLinesStrView(this.lastFont, this.data, this.rows, this.lastMaxWidth, this.lastMaxHeight, this.richTextData.get());
+        this.rowsStale = false;
+      }
+
+      return this.rows;
+    }
+
+    const RichTextData* getRichTextData() const
+    {
+      this.lines(); // const function has side effects
+      return this.richTextData.get();
+    }
+
+    void refresh() { this.rowsStale = true; }
+    RichTextSetting getRichTextSetting() const { return this.richTextSetting; }
+    const Font* getFont() const { return this.lastFont; }
+
+  private:
+    std::String data;
+    RichTextSetting richTextSetting;
+    mutable std::UniquePtr<RichTextData> richTextData;
+    mutable std::Vector<std::StringView> rows;
+    mutable bool rowsStale = true;
+    mutable Result lastResult = Result::Success;
+    mutable i32 textLength = -1;
+    i32 lastMaxWidth = std::Limits<i32>::max();
+    i32 lastMaxHeight = std::Limits<i32>::max();
+    const Font* lastFont = nullptr;
+    i32 lastLineHeight = -1; // fonts can be reloaded which can change their size
+  };
+}
+
+namespace agui
+{
+  ResizableText::~ResizableText() = default;
+}

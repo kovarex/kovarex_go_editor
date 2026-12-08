@@ -1,0 +1,22 @@
+namespace agui
+{
+  class Sound
+  {
+  public:
+    virtual void play(f32 /*volume*/) const {}
+    virtual std::String getName() const = 0;
+    virtual ~Sound() {}
+  };
+
+  class EmptySound : public Sound
+  {
+  public:
+    virtual std::String getName() const override { return std::String(); }
+    static const EmptySound instance;
+  };
+}
+
+namespace agui
+{
+  const EmptySound EmptySound::instance;
+}

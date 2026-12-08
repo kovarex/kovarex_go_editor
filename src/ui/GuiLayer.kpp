@@ -1,0 +1,151 @@
+// The Agui side of the screen: the raylib backend, the theme, the Gui itself,
+// and everything living in it -- the editor, and the pages over it. Owns them
+// in the order they have to be built and torn down: widgets reference the
+// theme's fonts and textures, so the theme outlives them, and a widget added to
+// the Gui first draws under one added later, which is what keeps the pages on
+// top of the editor.
+
+namespace ui {
+class GuiLayer {
+public:
+  // Needs the window. The pages edit `settings` in place. `pictures` is
+  // GoSprites::prepare(), under way on another thread: it is waited for only
+  // once everything that doesn't need it is done.
+  GuiLayer(Settings& settings, std::Future<GoSprites::Pixels>& pictures)
+  {
+    // The scale the GUI will be drawn at, which the Theme rasterises its fonts
+    // for from the start rather than at 100% and then again.
+    const i32 percent = EffectiveInterfaceScale(settings.graphics, GetScreenWidth(), GetScreenHeight());
+
+    // Theme loads fonts through Agui, so the loader has to be in place first.
+    agui::Font::setFontLoader(&this.fontLoader);
+    this.theme   = std::makeUnique<Theme>(f32(percent) / 100.0f);
+    this.sprites = std::makeUnique<GoSprites>(pictures.get());
+
+    this.gui = std::makeUnique<agui::Gui>();
+    this.gui->setGraphics(&this.graphics);
+    this.gui->setInput(&this.input);
+    this.gui->setCursorProvider(&this.cursor);
+    this.gui->resizeToDisplay();
+
+    // Order is depth: the editor at the back, the pages (and the sheet they dim
+    // the editor with) on top.
+    this.editorView = std::makeUnique<EditorView>(*this.gui, *this.theme, *this.sprites);
+    this.pageStack  = std::makeUnique<Pages>(*this.gui, *this.theme, settings);
+
+    this.setScale(percent);
+    this.setTooltipDelay(settings.graphics.tooltipDelay);
+  }
+
+  ~GuiLayer()
+  {
+    this.pageStack.reset();
+    this.editorView.reset();
+    this.gui.reset();
+    this.sprites.reset();
+    this.theme.reset();
+  }
+
+  GuiLayer(const GuiLayer&) = delete;
+  GuiLayer& operator=(const GuiLayer&) = delete;
+
+  // Once per frame, before anything asks the editor or the pages what
+  // happened.
+  void update(f32 dt)
+  {
+    // Compared rather than asking IsWindowResized(): a resize made mid-frame, like
+    // toggling fullscreen from the settings page, is cleared by the next
+    // EndDrawing() before this ever sees it. In GUI units, so a change of scale
+    // is a resize too. Not while minimized: Windows reports that as 0x0, and
+    // laying out for it would recentre everything the player had dragged
+    // somewhere.
+    const agui::Dimension display = this.graphics.getDisplaySize();
+    if (!IsWindowMinimized() && (display.width != this.screenWidth || display.height != this.screenHeight)) {
+      this.screenWidth  = display.width;
+      this.screenHeight = display.height;
+      this.gui->resizeToDisplay();
+    }
+    // Shift shows tooltips at once, whatever the delay -- even when it is
+    // "never". Agui takes back the ones it showed when Shift is let go of.
+    const bool shift = input::IsKeyDown(KEY_LEFT_SHIFT) || input::IsKeyDown(KEY_RIGHT_SHIFT);
+    this.gui->setInstantTooltip(shift);
+    this.editorView->setShift(shift);
+    this.gui->logic(true);
+
+    // A tooltip is a window like any other, and would take the mouse when it
+    // moved onto one -- dropping the tooltip, which then comes back, over and
+    // over. The mouse goes through them to what is under them.
+    for (agui::Widget* child : this.gui->getTop()->getChildren()) {
+      if (dynamic_cast<agui::ToolTip*>(child) && !child->isIgnoredByInteraction()) child->setIgnoredByInteraction(true);
+    }
+
+    // The editor is still there behind a page, dimmed, but nothing on it can be
+    // clicked.
+    this.editorView->setInteractive(!this.pageStack->isOpen());
+    this.editorView->update(dt, this.screenWidth, this.screenHeight);
+    this.pageStack->layout(this.screenWidth, this.screenHeight);
+  }
+
+  // The interface scale, in percent: everything is laid out on a display that
+  // much smaller than the window and drawn that much bigger. Takes effect as a
+  // resize on the next update().
+  void setScale(i32 percent)
+  {
+    const f32 scale = f32(percent) / 100.0f;
+    this.graphics.setViewScale(scale);
+    this.input.setViewScale(scale);
+    this.theme->setScale(scale);
+    this.editorView->setScale(percent);
+  }
+
+  // Screen pixels per GUI unit: the scale, as a factor.
+  f32 viewScale() const { return this.graphics.getViewScale(); }
+
+  // How long the mouse rests on something before its tooltip shows, in
+  // milliseconds; negative for never. Shift shows them at once regardless.
+  void setTooltipDelay(i32 milliseconds)
+  {
+    // Agui's own "never" is -1 seconds.
+    this.gui->setGuiTooltipHoverInterval(milliseconds < 0 ? -1.0 : f64(milliseconds) / 1000.0);
+    this.gui->resetGuiTooltipHoverTime();
+  }
+
+  // Keys this says yes to never reach a widget: see ui/Shortcuts.hpp.
+  void setKeyFilter(std::Function<bool(i32 key)> filter) { this.input.setKeyFilter(std::move(filter)); }
+
+  // Everything: the editor, the sheet dimming it while a page is up, and the
+  // page.
+  void draw()
+  {
+    // Agui draws in GUI units; the matrix turns them into screen pixels.
+    rlPushMatrix();
+    rlScalef(this.graphics.getViewScale(), this.graphics.getViewScale(), 1.0f);
+    this.graphics._beginPaint();
+    this.gui->render();
+    this.graphics._endPaint();
+    rlPopMatrix();
+  }
+
+  EditorView& editor() { return *this.editorView; }
+  Pages&      pages() { return *this.pageStack; }
+
+private:
+  agui_raylib::RaylibFontLoader     fontLoader;
+  agui_raylib::RaylibGraphics       graphics;
+  agui_raylib::RaylibInput          input;
+  agui_raylib::RaylibCursorProvider cursor;
+
+  std::UniquePtr<Theme>     theme;
+  std::UniquePtr<GoSprites> sprites;
+  std::UniquePtr<agui::Gui> gui;
+
+  // Added to the Gui in this order, so each draws over the one before it.
+  std::UniquePtr<EditorView> editorView;
+  std::UniquePtr<Pages>      pageStack;
+
+  i32 screenWidth  = 0;  // what the Gui was last sized to, in GUI units
+  i32 screenHeight = 0;
+};
+}  // namespace ui
+
+  // namespace ui

@@ -1,0 +1,1007 @@
+namespace agui
+{
+  enum class StretchRule : u8
+  {
+    On, // stretching is enabled
+    Off, // stretching is disabled even when the container contains stretchable elements
+    Auto, // stretching depends on the contents of the layout (IE. flow with stretchable element gets stretchable)
+    StretchAndExpand // Scroll pane/label/checkBox/radioButton that expands its size to maximum and is stretches at the same time
+  };
+
+  struct StyleInfo
+  {
+    std::String name;
+    Style* styleThatDefinesThis = nullptr;
+  };
+
+  enum class PropertyStatus : u8 { Defines, Overwritten , OverwritesTheSame };
+
+  PropertyStatus operator||(const PropertyStatus status1, PropertyStatus status2)
+  {
+    return u8(status1) < u8(status2) ? status1 : status2;
+  }
+
+  class StylePropertyComparators
+  {
+  public:
+    template<class PropertyType>
+    static bool equal(const std::UniquePtr<PropertyType>& a, const std::UniquePtr<PropertyType>& b)
+    { return *a == *b; }
+
+    template<class PropertyType>
+    static bool equal(const std::Optional<PropertyType>& a, const std::Optional<PropertyType>& b)
+    { return *a == *b; }
+
+    template<class PropertyType>
+    // Comparing pointers directly doesn't make sense for most things - be sure you want it.
+    static bool equal(const PropertyType* a, const PropertyType* b) = delete;
+
+    static bool equal(const Sound* a, const Sound* b) { return a == b || a->getName() == b->getName(); }
+    static bool equal(const Font* a, const Font* b) { return a == b; }
+  };
+
+  class Style
+  {
+  public:
+    Style(const Style* parent = nullptr)
+      : parent(parent)
+    {}
+
+    Style(Widget* relatedWidget, const Style* parent = nullptr, bool isLeaf = true)
+      : parent(parent)
+      , relatedWidget(relatedWidget)
+    {
+      if (this.relatedWidget && isLeaf)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    virtual ~Style() = default;
+    Style(const Style&) = delete;
+    Style(const Style&&) = delete;
+    Style& operator=(const Style&) = delete;
+    const Style* getParent() const { return this.parent; }
+
+    virtual void setParent(const Style* parent)
+    {
+      if (this.parent == parent)
+        return;
+      this.parent = parent;
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->reapplySubStyles();
+        this.relatedWidget->applySizeRestrictions(this);
+      }
+    }
+
+    virtual void clear()
+    {
+      this.definedFlags = 0;
+      this.valueFlags = 0;
+      this.horizontalAlign = HorizontalAlign::Left;
+      this.verticalAlign = VerticalAlign::Top;
+      this.minimalWidth = 0;
+      this.minimalHeight = 0;
+      this.naturalWidth = 0;
+      this.naturalHeight = 0;
+      this.maximalWidth = 0;
+      this.maximalHeight = 0;
+      this.topPadding = 0;
+      this.rightPadding = 0;
+      this.bottomPadding = 0;
+      this.leftPadding = 0;
+      this.topMargin = 0;
+      this.rightMargin = 0;
+      this.bottomMargin = 0;
+      this.leftMargin = 0;
+      this.effect = nullptr;
+      this.effectOpacity = 1;
+    }
+
+    void setParentSilent(const Style* parent) { this.parent = parent; } // without triggering resize
+
+    virtual void setSize(i32 width, i32 height)
+    {
+      this.setMinimalWidth(width);
+      this.setMaximalWidth(width);
+      this.setMinimalHeight(height);
+      this.setMaximalHeight(height);
+    } // When 0 doesn't use the value.
+
+    virtual void setNaturalSize(i32 width, i32 height)
+    {
+      if (width != 0)
+        this.setNaturalWidth(width);
+      if (height != 0)
+        this.setNaturalHeight(height);
+    } // When 0 doesn't use the value.
+
+    bool isIgnoredBySearch() const
+    {
+      const Style* style = &this;
+      while (style && (style->definedFlags & This::IGNORED_BY_SEARCH_DEFINED) == 0)
+        style = style->parent;
+      return style ? (style->valueFlags & This::IGNORED_BY_SEARCH_VALUE) != 0 : false;
+    }
+
+    void setIgnoredBySearch(bool ignoredBySearch)
+    {
+      this.definedFlags |= This::IGNORED_BY_SEARCH_DEFINED;
+      if (ignoredBySearch)
+        this.valueFlags |= This::IGNORED_BY_SEARCH_VALUE;
+      else
+        this.valueFlags &= ~This::IGNORED_BY_SEARCH_VALUE;
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    bool canBeHiddenBySearch() const
+    {
+      const Style* style = &this;
+      while (style && (style->definedFlags & This::NEVER_HIDE_BY_SEARCH_DEFINED) == 0)
+        style = style->parent;
+      return style ? (style->valueFlags & This::NEVER_HIDE_BY_SEARCH_VALUE) == 0 : true;
+    }
+
+    void setNeverHiddenBySearch(bool neverHideBySearch)
+    {
+      this.definedFlags |= This::NEVER_HIDE_BY_SEARCH_DEFINED;
+      if (neverHideBySearch)
+        this.valueFlags |= This::NEVER_HIDE_BY_SEARCH_VALUE;
+      else
+        this.valueFlags &= ~This::NEVER_HIDE_BY_SEARCH_VALUE;
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    StretchRule isHorizontallyStretchable() const
+    {
+      const Style* style = &this;
+      while ((style->definedFlags & This::HORIZONTALLY_STRETCHABLE_DEFINED) == 0)
+        style = style->parent;
+      return StretchRule(2 * ((style->valueFlags & This::HORIZONTALLY_STRETCHABLE_VALUE1) != 0) + ((style->valueFlags & This::HORIZONTALLY_STRETCHABLE_VALUE2) != 0));
+    }
+
+    void setHorizontallyStretchable(bool value = true)
+    {
+      this.setHorizontallyStretchable(value ? StretchRule::On : StretchRule::Off);
+    }
+
+    void setHorizontallyStretchable(StretchRule stretchRule)
+    {
+      this.definedFlags |= This::HORIZONTALLY_STRETCHABLE_DEFINED;
+      bool flag1 = u8(stretchRule) >= 2;
+      bool flag2 = u8(stretchRule) % 2;
+
+      if (flag1)
+        this.valueFlags |= This::HORIZONTALLY_STRETCHABLE_VALUE1;
+      else
+        this.valueFlags &= ~This::HORIZONTALLY_STRETCHABLE_VALUE1;
+      if (flag2)
+        this.valueFlags |= This::HORIZONTALLY_STRETCHABLE_VALUE2;
+      else
+        this.valueFlags &= ~This::HORIZONTALLY_STRETCHABLE_VALUE2;
+
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    StretchRule isVerticallyStretchable() const
+    {
+      const Style* style = &this;
+      while ((style->definedFlags & This::VERTICALLY_STRETCHABLE_DEFINED) == 0)
+        style = style->parent;
+      return StretchRule(2 * ((style->valueFlags & This::VERTICALLY_STRETCHABLE_VALUE1) != 0) + ((style->valueFlags & This::VERTICALLY_STRETCHABLE_VALUE2) != 0));
+    }
+
+    void setVerticallyStretchable(bool value = true)
+    {
+      this.setVerticallyStretchable(value ? StretchRule::On : StretchRule::Off);
+    }
+
+    void setVerticallyStretchable(StretchRule stretchRule)
+    {
+      this.definedFlags |= This::VERTICALLY_STRETCHABLE_DEFINED;
+      bool flag1 = u8(stretchRule) >= 2;
+      bool flag2 = u8(stretchRule) % 2;
+
+      if (flag1)
+        this.valueFlags |= This::VERTICALLY_STRETCHABLE_VALUE1;
+      else
+        this.valueFlags &= ~This::VERTICALLY_STRETCHABLE_VALUE1;
+      if (flag2)
+        this.valueFlags |= This::VERTICALLY_STRETCHABLE_VALUE2;
+      else
+        this.valueFlags &= ~This::VERTICALLY_STRETCHABLE_VALUE2;
+
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    StretchRule isHorizontallySquashable() const
+    {
+      const Style* style = &this;
+      while ((style->definedFlags & This::HORIZONTALLY_SQUASHABLE_DEFINED) == 0)
+        style = style->parent;
+      return StretchRule(2 * ((style->valueFlags & This::HORIZONTALLY_SQUASHABLE_VALUE1) != 0) + ((style->valueFlags & This::HORIZONTALLY_SQUASHABLE_VALUE2) != 0));
+    }
+
+    void setHorizontallySquashable(bool horizontallySquashable = true)
+    {
+      this.setHorizontallySquashable(horizontallySquashable ? StretchRule::On : StretchRule::Off);
+    }
+
+    void setHorizontallySquashable(StretchRule stretchRule)
+    {
+      this.definedFlags |= This::HORIZONTALLY_SQUASHABLE_DEFINED;
+      bool flag1 = u8(stretchRule) >= 2;
+      bool flag2 = u8(stretchRule) % 2;
+
+      if (flag1)
+        this.valueFlags |= This::HORIZONTALLY_SQUASHABLE_VALUE1;
+      else
+        this.valueFlags &= ~This::HORIZONTALLY_SQUASHABLE_VALUE1;
+      if (flag2)
+        this.valueFlags |= This::HORIZONTALLY_SQUASHABLE_VALUE2;
+      else
+        this.valueFlags &= ~This::HORIZONTALLY_SQUASHABLE_VALUE2;
+
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    StretchRule isVerticallySquashable() const
+    {
+      const Style* style = &this;
+      while ((style->definedFlags & This::VERTICALLY_SQUASHABLE_DEFINED) == 0)
+        style = style->parent;
+      return StretchRule(2 * ((style->valueFlags & This::VERTICALLY_SQUASHABLE_VALUE1) != 0) + ((style->valueFlags & This::VERTICALLY_SQUASHABLE_VALUE2) != 0));
+    }
+
+    void setVerticallySquashable(bool verticallySquashable = true)
+    {
+      this.setVerticallySquashable(verticallySquashable ? StretchRule::On : StretchRule::Off);
+    }
+
+    void setVerticallySquashable(StretchRule stretchRule)
+    {
+      this.definedFlags |= This::VERTICALLY_SQUASHABLE_DEFINED;
+      bool flag1 = u8(stretchRule) >= 2;
+      bool flag2 = u8(stretchRule) % 2;
+
+      if (flag1)
+        this.valueFlags |= This::VERTICALLY_SQUASHABLE_VALUE1;
+      else
+        this.valueFlags &= ~This::VERTICALLY_SQUASHABLE_VALUE1;
+      if (flag2)
+        this.valueFlags |= This::VERTICALLY_SQUASHABLE_VALUE2;
+      else
+        this.valueFlags &= ~This::VERTICALLY_SQUASHABLE_VALUE2;
+
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    HorizontalAlign getHorizontalAlign() const { return this.getFlaggedProperty(&Style::horizontalAlign, This::HORIZONTAL_ALIGN_DEFINED); }
+    void setHorizontalAlign(HorizontalAlign horizontalAlign) { this.setFlaggedProperty(&Style::horizontalAlign, This::HORIZONTAL_ALIGN_DEFINED, horizontalAlign); }
+    VerticalAlign getVerticalAlign() const { return this.getFlaggedProperty(&Style::verticalAlign, This::VERTICAL_ALIGN_DEFINED); }
+    void setVerticalAlign(VerticalAlign verticalAlign) { this.setFlaggedProperty(&Style::verticalAlign, This::VERTICAL_ALIGN_DEFINED, verticalAlign); }
+    i32 getMinimalWidth() const { return this.getFlaggedProperty(&Style::minimalWidth, This::MINIMAL_WIDTH_DEFINED); }
+
+    void setMinimalWidth(i32 minimalWidth)
+    {
+      this.minimalWidth = minimalWidth;
+      this.definedFlags |= This::MINIMAL_WIDTH_DEFINED;
+
+      // increase maximal width if it is lower than minimal
+      if (const i32* maximalWidth = this.getMaximalWidthOptional())
+        if (*maximalWidth > 0 && minimalWidth > *maximalWidth)
+          this.setMaximalWidth(minimalWidth);
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    void clearMinimalWidth()
+    {
+      this.minimalWidth = 0;
+      this.definedFlags &= ~This::MINIMAL_WIDTH_DEFINED;
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    i32 getNaturalWidth() const { return this.getFlaggedProperty(&Style::naturalWidth, This::NATURAL_WIDTH_DEFINED); }
+    void setNaturalWidth(i32 naturalWidth) { this.setFlaggedProperty(&Style::naturalWidth, This::NATURAL_WIDTH_DEFINED, naturalWidth); }
+    i32 getNaturalHeight() const { return this.getFlaggedProperty(&Style::naturalHeight, This::NATURAL_HEIGHT_DEFINED); }
+    void setNaturalHeight(i32 naturalHeight) { this.setFlaggedProperty(&Style::naturalHeight, This::NATURAL_HEIGHT_DEFINED, naturalHeight); }
+    i32 getMinimalHeight() const { return this.getFlaggedProperty(&Style::minimalHeight, This::MINIMAL_HEIGHT_DEFINED); }
+
+    void setMinimalHeight(i32 minimalHeight)
+    {
+      this.minimalHeight = minimalHeight;
+      this.definedFlags |= This::MINIMAL_HEIGHT_DEFINED;
+
+      // increase maximal height if it is lower than minimal
+      if (const i32* maximalHeight = this.getMaximalHeightOptional())
+        if (*maximalHeight > 0 && minimalHeight > *maximalHeight)
+          this.setMaximalHeight(minimalHeight);
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    void clearMinimalHeight()
+    {
+      this.minimalHeight = 0;
+      this.definedFlags &= ~This::MINIMAL_HEIGHT_DEFINED;
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    i32 getMaximalWidth() const { return this.getFlaggedProperty(&Style::maximalWidth, This::MAXIMAL_WIDTH_DEFINED); }
+
+    void setMaximalWidth(i32 maximalWidth)
+    {
+      this.maximalWidth = maximalWidth;
+      this.definedFlags |= This::MAXIMAL_WIDTH_DEFINED;
+
+      // decrease minimal width if it is higher than minimal
+      if (const i32* minimalWidth = this.getMinimalWidthOptional())
+        if (maximalWidth > 0 && *minimalWidth > maximalWidth)
+          this.setMinimalWidth(maximalWidth);
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    void clearMaximalWidth()
+    {
+      this.maximalWidth = 0;
+      this.definedFlags &= ~This::MAXIMAL_WIDTH_DEFINED;
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    i32 getMaximalHeight() const { return this.getFlaggedProperty(&Style::maximalHeight, This::MAXIMAL_HEIGHT_DEFINED); }
+
+    void setMaximalHeight(i32 maximalHeight)
+    {
+      if (this.maximalHeight == maximalHeight && (this.definedFlags & This::MAXIMAL_HEIGHT_DEFINED))
+        return;
+
+      this.maximalHeight = maximalHeight;
+      this.definedFlags |= This::MAXIMAL_HEIGHT_DEFINED;
+
+      // decrease minimal height if it is higher than minimal
+      if (const i32* minimalHeight = this.getMinimalHeightOptional())
+        if (maximalHeight > 0 && *minimalHeight > maximalHeight)
+          this.setMinimalHeight(maximalHeight);
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    void clearMaximalHeight()
+    {
+      this.maximalHeight = 0;
+      this.definedFlags &= ~This::MAXIMAL_HEIGHT_DEFINED;
+
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    void clearSizes()
+    {
+      this.clearMinimalWidth();
+      this.clearMinimalHeight();
+      this.clearMaximalWidth();
+      this.clearMaximalHeight();
+    }
+
+    void setConstantWidth(i32 width)
+    {
+      if (width == this.minimalWidth &&
+          width == this.maximalWidth)
+        return;
+      this.minimalWidth = this.maximalWidth = width;
+      this.definedFlags |= This::MINIMAL_WIDTH_DEFINED | This::MAXIMAL_WIDTH_DEFINED;
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    void setConstantHeight(i32 height)
+    {
+      if (height == this.minimalHeight &&
+          height == this.maximalHeight)
+        return;
+      this.minimalHeight = this.maximalHeight = height;
+      this.definedFlags |= This::MINIMAL_HEIGHT_DEFINED | This::MAXIMAL_HEIGHT_DEFINED;
+      if (this.relatedWidget)
+      {
+        this.relatedWidget->applySizeRestrictions(this);
+        this.relatedWidget->triggerResize();
+      }
+    }
+
+    i16 getTopPadding() const { return this.getFlaggedProperty(&Style::topPadding, This::TOP_PADDING_DEFINED); }
+    void setTopPadding(i16 topPadding) { this.setFlaggedProperty(&Style::topPadding, This::TOP_PADDING_DEFINED, topPadding); }
+    i16 getRightPadding() const { return this.getFlaggedProperty(&Style::rightPadding, This::RIGHT_PADDING_DEFINED); }
+    void setRightPadding(i16 rightPadding) { this.setFlaggedProperty(&Style::rightPadding, This::RIGHT_PADDING_DEFINED, rightPadding); }
+    i16 getBottomPadding() const { return this.getFlaggedProperty(&Style::bottomPadding, This::BOTTOM_PADDING_DEFINED); }
+    void setBottomPadding(i16 bottomPadding) { this.setFlaggedProperty(&Style::bottomPadding, This::BOTTOM_PADDING_DEFINED, bottomPadding); }
+    i16 getLeftPadding() const { return this.getFlaggedProperty(&Style::leftPadding, This::LEFT_PADDING_DEFINED); }
+    void setLeftPadding(i16 leftPadding) { this.setFlaggedProperty(&Style::leftPadding, This::LEFT_PADDING_DEFINED, leftPadding); }
+    void unsetLeftPadding() { this.unsetFlaggedProperty(This::LEFT_PADDING_DEFINED); }
+    i16 getTopMargin() const { return this.getFlaggedProperty(&Style::topMargin, This::TOP_MARGIN_DEFINED); }
+    void setTopMargin(i16 topMargin) { this.setFlaggedProperty(&Style::topMargin, This::TOP_MARGIN_DEFINED, topMargin); }
+    i16 getRightMargin() const { return this.getFlaggedProperty(&Style::rightMargin, This::RIGHT_MARGIN_DEFINED); }
+    void setRightMargin(i16 rightMargin) { this.setFlaggedProperty(&Style::rightMargin, This::RIGHT_MARGIN_DEFINED, rightMargin); }
+    i16 getBottomMargin() const { return this.getFlaggedProperty(&Style::bottomMargin, This::BOTTOM_MARGIN_DEFINED); }
+    void setBottomMargin(i16 bottomMargin) { this.setFlaggedProperty(&Style::bottomMargin, This::BOTTOM_MARGIN_DEFINED, bottomMargin); }
+    i16 getLeftMargin() const { return this.getFlaggedProperty(&Style::leftMargin, This::LEFT_MARGIN_DEFINED); }
+    void setLeftMargin(i16 leftMargin) { this.setFlaggedProperty(&Style::leftMargin, This::LEFT_MARGIN_DEFINED, leftMargin); }
+
+    void setPaddings(i16 topPadding, i16 rightPadding, i16 bottomPadding, i16 leftPadding)
+    {
+      this.setTopPadding(topPadding);
+      this.setRightPadding(rightPadding);
+      this.setBottomPadding(bottomPadding);
+      this.setLeftPadding(leftPadding);
+    }
+
+    void setPadding(i16 padding)
+    {
+      this.topPadding = this.rightPadding = this.bottomPadding = this.leftPadding = padding;
+      this.definedFlags |= This::TOP_PADDING_DEFINED | This::RIGHT_PADDING_DEFINED | This::BOTTOM_PADDING_DEFINED | This::LEFT_PADDING_DEFINED;
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    void setMargin(i16 margin)
+    {
+      this.topMargin = this.rightMargin = this.bottomMargin = this.leftMargin = margin;
+      this.definedFlags |= This::TOP_MARGIN_DEFINED | This::RIGHT_MARGIN_DEFINED | This::BOTTOM_MARGIN_DEFINED | This::LEFT_MARGIN_DEFINED;
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    const Effect* getEffect() const { return this.getFlaggedProperty(&Style::effect, This::EFFECT_DEFINED); }
+    void setEffect(const agui::Effect* effect) { this.setFlaggedProperty(&Style::effect, This::EFFECT_DEFINED, effect); }
+    void unsetEffect() { this.unsetFlaggedProperty(This::EFFECT_DEFINED); }
+    f32 getEffectOpacity() const { return this.getFlaggedProperty(&Style::effectOpacity, This::EFFECT_OPACITY_DEFINED); }
+    void setEffectOpacity(f32 opacity) { this.setFlaggedProperty(&Style::effectOpacity, This::EFFECT_OPACITY_DEFINED, opacity); }
+    void unsetEffectOpacity() { this.unsetFlaggedProperty(This::EFFECT_OPACITY_DEFINED); }
+    StyleInfo& getOrCreateStyleInfo() { if (!this.styleInfo) this.styleInfo.reset(new StyleInfo()); return *this.styleInfo; }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const
+    {
+      if ((this.definedFlags & This::MINIMAL_WIDTH_DEFINED) != 0 &&
+          (this.definedFlags & This::MAXIMAL_WIDTH_DEFINED) != 0 &&
+          this.minimalWidth == this.maximalWidth)
+      {
+        if (this.getParent() || this.minimalWidth != 0) // don't show the non-affecting sizes in parent
+          this.addStyleComment(result,
+                               "width",
+                               toStringAsStd(this.minimalWidth),
+                               this.propertyStatus(comparedWith, This::MINIMAL_WIDTH_DEFINED) || this.propertyStatus(comparedWith, This::MAXIMAL_WIDTH_DEFINED));
+      }
+      else
+      {
+        if ((this.definedFlags & This::MINIMAL_WIDTH_DEFINED) != 0 &&
+            (this.getParent() || this.minimalWidth != 0))
+          this.addStyleComment(result, "minimal_width", toStringAsStd(this.minimalWidth), this.propertyStatus(comparedWith, This::MINIMAL_WIDTH_DEFINED));
+        if ((this.definedFlags & This::MAXIMAL_WIDTH_DEFINED) != 0 &&
+            (this.getParent() || this.maximalWidth != 0))
+          this.addStyleComment(result, "maximal_width", toStringAsStd(this.maximalWidth), this.propertyStatus(comparedWith, This::MAXIMAL_WIDTH_DEFINED));
+      }
+      if ((this.definedFlags & This::MINIMAL_HEIGHT_DEFINED) != 0 &&
+          (this.definedFlags & This::MAXIMAL_HEIGHT_DEFINED) != 0 &&
+          this.minimalHeight == this.maximalHeight)
+      {
+        if ((this.getParent() || this.minimalHeight != 0)) // don't show the non-affecting sizes in parent
+          this.addStyleComment(result,
+                               "height",
+                               toStringAsStd(this.minimalHeight),
+                               this.propertyStatus(comparedWith, This::MINIMAL_HEIGHT_DEFINED) || this.propertyStatus(comparedWith, This::MAXIMAL_HEIGHT_DEFINED));
+      }
+      else
+      {
+        if ((this.definedFlags & This::MINIMAL_HEIGHT_DEFINED) != 0 &&
+            (this.getParent() || this.minimalHeight != 0))
+          this.addStyleComment(result, "minimal_height", toStringAsStd(this.minimalHeight), this.propertyStatus(comparedWith, This::MINIMAL_HEIGHT_DEFINED));
+        if ((this.definedFlags & This::MAXIMAL_HEIGHT_DEFINED) != 0 &&
+            (this.getParent() || this.maximalHeight != 0))
+          this.addStyleComment(result, "maximal_height", toStringAsStd(this.maximalHeight), this.propertyStatus(comparedWith, This::MAXIMAL_HEIGHT_DEFINED));
+      }
+      if ((this.definedFlags & This::NATURAL_WIDTH_DEFINED) != 0 &&
+            (this.getParent() || this.naturalWidth != 0))
+          this.addStyleComment(result, "natural_width", toStringAsStd(this.naturalWidth), this.propertyStatus(comparedWith, This::NATURAL_WIDTH_DEFINED));
+      if ((this.definedFlags & This::NATURAL_HEIGHT_DEFINED) != 0 &&
+          (this.getParent() || this.naturalHeight!= 0))
+        this.addStyleComment(result, "natural_height", toStringAsStd(this.naturalHeight), this.propertyStatus(comparedWith, This::NATURAL_HEIGHT_DEFINED));
+
+      if (this.definedFlags & This::IGNORED_BY_SEARCH_DEFINED)
+        this.addStyleComment(result, "ignored_by_search", StringUtil::boolToString(this.isIgnoredBySearch()), this.propertyStatus(comparedWith, This::IGNORED_BY_SEARCH_DEFINED));
+
+      if (this.definedFlags & This::NEVER_HIDE_BY_SEARCH_DEFINED)
+        this.addStyleComment(result, "never_hide_by_search", StringUtil::boolToString(!this.canBeHiddenBySearch()), this.propertyStatus(comparedWith, This::NEVER_HIDE_BY_SEARCH_DEFINED));
+
+      if (this.definedFlags & This::HORIZONTAL_ALIGN_DEFINED &&
+          (this.getParent() || this.horizontalAlign != HorizontalAlign::Left))
+        this.addStyleComment(result, "horizontal_align", std::String(horizontalAlignToString(this.horizontalAlign)), this.propertyStatus(comparedWith, This::HORIZONTAL_ALIGN_DEFINED));
+
+      if (this.definedFlags & This::VERTICAL_ALIGN_DEFINED &&
+          (this.getParent() || this.verticalAlign != VerticalAlign::Top))
+        this.addStyleComment(result, "vertical_align", std::String(verticalAlignToString(this.verticalAlign)), this.propertyStatus(comparedWith, This::VERTICAL_ALIGN_DEFINED));
+
+      if ((this.definedFlags & This::TOP_PADDING_DEFINED) != 0 &&
+          (this.definedFlags & This::BOTTOM_PADDING_DEFINED) != 0 &&
+          (this.definedFlags & This::LEFT_PADDING_DEFINED) != 0 &&
+          (this.definedFlags & This::RIGHT_PADDING_DEFINED) != 0 &&
+          this.topPadding == this.bottomPadding &&
+          this.topPadding == this.leftPadding &&
+          this.topPadding == this.rightPadding)
+      {
+        if (this.getParent() || this.topPadding != 0) // don't show the non-affecting sizes in parent
+          this.addStyleComment(result, "padding",
+                               toStringAsStd(this.topPadding),
+                               this.propertyStatus(comparedWith, This::TOP_PADDING_DEFINED) ||
+                               this.propertyStatus(comparedWith, This::BOTTOM_PADDING_DEFINED) ||
+                               this.propertyStatus(comparedWith, This::LEFT_PADDING_DEFINED) ||
+                               this.propertyStatus(comparedWith, This::RIGHT_PADDING_DEFINED));
+      }
+      else
+      {
+        if ((this.definedFlags & This::TOP_PADDING_DEFINED) != 0)
+          this.addStyleComment(result, "top_padding", toStringAsStd(this.topPadding), this.propertyStatus(comparedWith, This::TOP_PADDING_DEFINED));
+        if ((this.definedFlags & This::BOTTOM_PADDING_DEFINED) != 0)
+          this.addStyleComment(result, "bottom_padding", toStringAsStd(this.bottomPadding), this.propertyStatus(comparedWith, This::BOTTOM_PADDING_DEFINED));
+        if ((this.definedFlags & This::LEFT_PADDING_DEFINED) != 0)
+          this.addStyleComment(result, "left_padding", toStringAsStd(this.leftPadding), this.propertyStatus(comparedWith, This::LEFT_PADDING_DEFINED));
+        if ((this.definedFlags & This::RIGHT_PADDING_DEFINED) != 0)
+          this.addStyleComment(result, "right_padding", toStringAsStd(this.rightPadding), this.propertyStatus(comparedWith, This::RIGHT_PADDING_DEFINED));
+      }
+
+      if ((this.definedFlags & This::TOP_MARGIN_DEFINED) != 0 &&
+          (this.definedFlags & This::BOTTOM_MARGIN_DEFINED) != 0 &&
+          (this.definedFlags & This::LEFT_MARGIN_DEFINED) != 0 &&
+          (this.definedFlags & This::RIGHT_MARGIN_DEFINED) != 0 &&
+          this.topMargin == this.bottomMargin &&
+          this.topMargin == this.leftMargin &&
+          this.topMargin == this.rightMargin)
+      {
+        if (this.getParent() || this.topMargin != 0) // don't show the non-affecting sizes in parent
+          this.addStyleComment(result, "margin",
+                               toStringAsStd(this.topMargin),
+                               this.propertyStatus(comparedWith, This::TOP_MARGIN_DEFINED) ||
+                               this.propertyStatus(comparedWith, This::BOTTOM_MARGIN_DEFINED) ||
+                               this.propertyStatus(comparedWith, This::LEFT_MARGIN_DEFINED) ||
+                               this.propertyStatus(comparedWith, This::RIGHT_MARGIN_DEFINED));
+      }
+      else
+      {
+        if ((this.definedFlags & This::TOP_MARGIN_DEFINED) != 0)
+          this.addStyleComment(result, "top_margin", toStringAsStd(this.topMargin), this.propertyStatus(comparedWith, This::TOP_MARGIN_DEFINED));
+        if ((this.definedFlags & This::BOTTOM_MARGIN_DEFINED) != 0)
+          this.addStyleComment(result, "bottom_margin", toStringAsStd(this.bottomMargin), this.propertyStatus(comparedWith, This::BOTTOM_MARGIN_DEFINED));
+        if ((this.definedFlags & This::LEFT_MARGIN_DEFINED) != 0)
+          this.addStyleComment(result, "left_margin", toStringAsStd(this.leftMargin), this.propertyStatus(comparedWith, This::LEFT_MARGIN_DEFINED));
+        if ((this.definedFlags & This::RIGHT_MARGIN_DEFINED) != 0)
+          this.addStyleComment(result, "right_margin", toStringAsStd(this.rightMargin), this.propertyStatus(comparedWith, This::RIGHT_MARGIN_DEFINED));
+      }
+
+      if ((this.definedFlags & This::HORIZONTALLY_STRETCHABLE_DEFINED) != 0)
+      {
+        StretchRule stretchRule = this.isHorizontallyStretchable();
+        if (this.getParent() || stretchRule != StretchRule::Auto)
+          this.addStyleComment(result, "horizontally_stretchable", stretchRuleToString(stretchRule), this.propertyStatus(comparedWith, This::HORIZONTALLY_STRETCHABLE_DEFINED));
+      }
+
+      if ((this.definedFlags & This::VERTICALLY_STRETCHABLE_DEFINED) != 0)
+      {
+        StretchRule stretchRule = this.isVerticallyStretchable();
+        if (this.getParent() || stretchRule != StretchRule::Auto)
+          this.addStyleComment(result, "vertically_stretchable", stretchRuleToString(stretchRule), this.propertyStatus(comparedWith, This::VERTICALLY_STRETCHABLE_DEFINED));
+      }
+
+      if ((this.definedFlags & This::HORIZONTALLY_SQUASHABLE_DEFINED) != 0)
+      {
+        StretchRule stretchRule = this.isHorizontallySquashable();
+        if (this.getParent() || stretchRule != StretchRule::Auto)
+          this.addStyleComment(result, "horizontally_squashable", stretchRuleToString(stretchRule), this.propertyStatus(comparedWith, This::HORIZONTALLY_SQUASHABLE_DEFINED));
+      }
+
+      if ((this.definedFlags & This::VERTICALLY_SQUASHABLE_DEFINED) != 0)
+      {
+        StretchRule stretchRule = this.isVerticallySquashable();
+        if (this.getParent() || stretchRule != StretchRule::Auto)
+          this.addStyleComment(result, "vertically_squashable", stretchRuleToString(stretchRule), this.propertyStatus(comparedWith, This::VERTICALLY_SQUASHABLE_DEFINED));
+      }
+    }
+
+    void addStyleComment(VerticalFlow& result, const std::String& caption, const std::String& value, PropertyStatus propertyStatus) const
+    {
+      result << (agui::hFlow << agui::label("    " + caption + ":")
+                             << agui::label(value, Style::getStyleForStatus(propertyStatus)));
+    }
+
+    std::String getParentPathString() const
+    {
+      std::Vector<const Style*> styles;
+      for (const agui::Style* parent = this.getParent(); parent != nullptr; parent = parent->getParent())
+        styles.push_back(parent);
+
+      std::String result = "ROOT";
+      auto it = styles.rbegin();
+      auto end = styles.rend();
+      for (; it != end; ++it)
+      {
+        const Style& style = **it;
+        result << " -> ";
+        if (style.styleInfo)
+          result << "(" + style.styleInfo->name + ")";
+        else
+          result << "<N.A>";
+      }
+
+      result << " -> ";
+      if (this.styleInfo)
+        result << " (" + this.styleInfo->name + ")";
+      else
+        result << "<N.A>";
+
+      return result;
+    }
+
+    void setToolTip(const std::String& tooltip) { this.tooltip.reset(new std::String(tooltip)); }
+
+    const std::String* getToolTip() const
+    {
+      const Style* style = &this;
+      while (style && !style->tooltip)
+        style = style->parent;
+      return style && !style->tooltip->empty() ? style->tooltip.get() : nullptr;
+    }
+
+  private:
+    static const LabelStyle* getStyleForStatus(PropertyStatus propertyStatus)
+    {
+      switch (propertyStatus)
+      {
+        case PropertyStatus::Defines: return Gui::instance->definingStyleLabelStyle;
+        case PropertyStatus::OverwritesTheSame: return Gui::instance->overwritesTheSameStyleLabelStyle;
+        case PropertyStatus::Overwritten: return Gui::instance->overwritettenStyleLabelStyle;
+      }
+      return nullptr;
+    }
+
+    const i32* getMaximalWidthOptional() const
+    {
+      const Style* style = &this;
+      while (style && (style->definedFlags & This::MAXIMAL_WIDTH_DEFINED) == 0)
+        style = style->parent;
+      return style ? &style->maximalWidth : nullptr;
+    }
+
+    const i32* getMinimalWidthOptional() const
+    {
+      const Style* style = &this;
+      while (style && (style->definedFlags & This::MINIMAL_WIDTH_DEFINED) == 0)
+        style = style->parent;
+      return style ? &style->minimalWidth : nullptr;
+    }
+
+    const i32* getMaximalHeightOptional() const
+    {
+      const Style* style = &this;
+      while (style && (style->definedFlags & This::MAXIMAL_HEIGHT_DEFINED) == 0)
+        style = style->parent;
+      return style ? &style->maximalHeight : nullptr;
+    }
+
+    const i32* getMinimalHeightOptional() const
+    {
+      const Style* style = &this;
+      while (style && (style->definedFlags & This::MINIMAL_HEIGHT_DEFINED) == 0)
+        style = style->parent;
+      return style ? &style->minimalHeight : nullptr;
+    }
+
+    PropertyStatus propertyStatus(const Style* comparedWith, u32 flag) const
+    {
+      for (const Style* parent = this.getParent(); parent != nullptr; parent = parent->getParent())
+        if ((parent->definedFlags & flag) != 0)
+        {
+          if (this.flagValueIsTheSame(parent, flag))
+            return PropertyStatus::OverwritesTheSame;
+          break;
+        }
+
+      for (;comparedWith != &this; comparedWith = comparedWith->getParent())
+        if ((comparedWith->definedFlags & flag) != 0)
+          return PropertyStatus::Overwritten;
+      return PropertyStatus::Defines;
+    }
+
+    bool flagValueIsTheSame(const Style* other, u32 flag) const
+    {
+      switch (flag)
+      {
+        case This::HORIZONTAL_ALIGN_DEFINED: return this.horizontalAlign == other->horizontalAlign;
+        case This::VERTICAL_ALIGN_DEFINED: return this.verticalAlign == other->verticalAlign;
+        case This::MINIMAL_WIDTH_DEFINED: return this.minimalWidth == other->minimalWidth;
+        case This::MINIMAL_HEIGHT_DEFINED: return this.minimalHeight == other->minimalHeight;
+        case This::MAXIMAL_WIDTH_DEFINED: return this.maximalWidth == other->maximalWidth ;
+        case This::MAXIMAL_HEIGHT_DEFINED: return this.maximalHeight == other->maximalHeight;
+        case This::TOP_PADDING_DEFINED: return this.topPadding == other->topPadding;
+        case This::RIGHT_PADDING_DEFINED: return this.rightPadding == other->rightPadding;
+        case This::BOTTOM_PADDING_DEFINED: return this.bottomPadding == other->bottomPadding;
+        case This::LEFT_PADDING_DEFINED: return this.leftPadding == other->leftPadding;
+        case This::TOP_MARGIN_DEFINED: return this.topMargin == other->topMargin;
+        case This::RIGHT_MARGIN_DEFINED: return this.rightMargin == other->rightMargin;
+        case This::BOTTOM_MARGIN_DEFINED: return this.bottomMargin == other->bottomMargin;
+        case This::LEFT_MARGIN_DEFINED: return this.leftMargin == other->leftMargin;
+        case This::HORIZONTALLY_STRETCHABLE_DEFINED: return this.isHorizontallyStretchable() == other->isHorizontallyStretchable();
+        case This::VERTICALLY_STRETCHABLE_DEFINED: return this.isVerticallyStretchable() == other->isVerticallyStretchable();
+        case This::HORIZONTALLY_SQUASHABLE_DEFINED: return this.isHorizontallySquashable() == other->isHorizontallySquashable();
+        case This::VERTICALLY_SQUASHABLE_DEFINED: return this.isVerticallySquashable() == other->isVerticallySquashable();
+        case This::NATURAL_WIDTH_DEFINED: return this.naturalWidth == other->naturalWidth;
+        case This::NATURAL_HEIGHT_DEFINED: return this.naturalHeight == other->naturalHeight;
+        case This::IGNORED_BY_SEARCH_DEFINED: return this.isIgnoredBySearch() == other->isIgnoredBySearch();
+        case This::NEVER_HIDE_BY_SEARCH_DEFINED: return this.canBeHiddenBySearch() == other->canBeHiddenBySearch();
+      }
+      return false;
+    }
+
+  protected:
+    template<class StyleType, class PropertyType>
+    PropertyStatus propertyStatus(const Style* inputComparedWith, PropertyType StyleType::* styleProperty) const
+    {
+      const StyleType* comparedWith = static_cast<const StyleType*>(inputComparedWith);
+      for (const StyleType* parent = static_cast<const StyleType*>(this.getParent());
+           parent != nullptr;
+           parent = static_cast<const StyleType*>(parent->getParent()))
+        if (parent->*styleProperty)
+        {
+          if (StylePropertyComparators::equal(parent->*styleProperty, static_cast<const StyleType*>(&this)->*styleProperty))
+            return PropertyStatus::OverwritesTheSame;
+          break;
+        }
+
+      for (;comparedWith != &this; comparedWith = static_cast<const StyleType*>(comparedWith->getParent()))
+        if (comparedWith->*styleProperty)
+          return PropertyStatus::Overwritten;
+      return PropertyStatus::Defines;
+    }
+
+    template<class StyleType, class PropertyType>
+    const PropertyType* getProperty(std::UniquePtr<PropertyType> StyleType::*styleProperty) const
+    {
+      const StyleType* style = static_cast<const StyleType*>(&this);
+      while (!(style->*styleProperty))
+        style = static_cast<const StyleType*>(style->parent);
+      return (style->*styleProperty).get();
+    }
+
+    template<class StyleType, class PropertyType>
+    const PropertyType* getProperty(PropertyType* StyleType::*styleProperty) const
+    {
+      const StyleType* style = static_cast<const StyleType*>(&this);
+      while (!(style->*styleProperty))
+        style = static_cast<const StyleType*>(style->parent);
+      return style->*styleProperty;
+    }
+
+    template<class StyleType, class PropertyType>
+    const PropertyType& getProperty(std::Optional<PropertyType> StyleType::*styleProperty) const
+    {
+      const StyleType* style = static_cast<const StyleType*>(&this);
+      while (!(style->*styleProperty))
+        style = static_cast<const StyleType*>(style->parent);
+      return *(style->*styleProperty);
+    }
+
+    template<class StyleType, class PropertyType>
+    PropertyType* initProperty(std::UniquePtr<PropertyType> StyleType::*styleProperty)
+    {
+      StyleType* style = static_cast<StyleType*>(&this);
+      if (!(style->*styleProperty))
+        (style->*styleProperty).reset(new PropertyType());
+      return (style->*styleProperty).get();
+    }
+
+    template<class StyleType, class PropertyType>
+    const PropertyType* getPropertyOptional(PropertyType* StyleType::*styleProperty) const
+    {
+      const StyleType* style = static_cast<const StyleType*>(&this);
+      while (style && !(style->*styleProperty))
+        style = static_cast<const StyleType*>(style->parent);
+      if (style)
+        return style->*styleProperty;
+      return nullptr;
+    }
+
+    template<class StyleType, class PropertyType>
+    const PropertyType* getPropertyOptional(std::UniquePtr<PropertyType> StyleType::*styleProperty) const
+    {
+      const StyleType* style = static_cast<const StyleType*>(&this);
+      while (style && !(style->*styleProperty))
+        style = static_cast<const StyleType*>(style->parent);
+      if (style)
+        return (style->*styleProperty).get();
+      return nullptr;
+    }
+
+    template<class StyleType, class PropertyType>
+    void setProperty(const PropertyType* StyleType::*styleProperty, const PropertyType* value)
+    {
+      StyleType* style = static_cast<StyleType*>(&this);
+      style->*styleProperty = value;
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    template<class StyleType, class PropertyType>
+    void setProperty(std::Optional<PropertyType> StyleType::*styleProperty, const PropertyType& value)
+    {
+      StyleType* style = static_cast<StyleType*>(&this);
+      style->*styleProperty = value;
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+    template<class StyleType, class PropertyType>
+    void setProperty(std::UniquePtr<PropertyType> StyleType::*styleProperty, const PropertyType& value)
+    {
+      StyleType* style = static_cast<StyleType*>(&this);
+      (style->*styleProperty).reset(new PropertyType(value));
+      if (this.relatedWidget)
+        this.relatedWidget->triggerResize();
+    }
+
+  private:
+    template<class PropertyType>
+    PropertyType getFlaggedProperty(PropertyType Style::*styleProperty, u32 flagValue) const
+    {
+      const Style* style = &this;
+      while ((style->definedFlags & flagValue) == 0)
+        style = style->parent;
+      return style->*styleProperty;
+    }
+
+    template<class PropertyType>
+    void setFlaggedProperty(PropertyType Style::*styleProperty, u32 flagValue, PropertyType value)
+    {
+      this.definedFlags |= flagValue;
+      this.*styleProperty = value;
+      if (this.relatedWidget)
+        this.relatedWidget->flagsChanged();
+    }
+
+    void unsetFlaggedProperty(u32 flagValue) { this.definedFlags &= ~flagValue; }
+
+  protected:
+    const Style* parent;
+    Widget* relatedWidget = nullptr;
+  public:
+    std::UniquePtr<StyleInfo> styleInfo;
+  private:
+    constexpr static u32 HORIZONTAL_ALIGN_DEFINED = 1 << 0;
+    constexpr static u32 VERTICAL_ALIGN_DEFINED = 1 << 1;
+    constexpr static u32 MINIMAL_WIDTH_DEFINED = 1 << 2;
+    constexpr static u32 MINIMAL_HEIGHT_DEFINED = 1 << 3;
+    constexpr static u32 MAXIMAL_WIDTH_DEFINED = 1 << 4;
+    constexpr static u32 MAXIMAL_HEIGHT_DEFINED = 1 << 5;
+    constexpr static u32 TOP_PADDING_DEFINED = 1 << 6;
+    constexpr static u32 RIGHT_PADDING_DEFINED = 1 << 7;
+    constexpr static u32 BOTTOM_PADDING_DEFINED = 1 << 8;
+    constexpr static u32 LEFT_PADDING_DEFINED = 1 << 9;
+    constexpr static u32 HORIZONTALLY_STRETCHABLE_DEFINED = 1 << 10;
+    constexpr static u32 VERTICALLY_STRETCHABLE_DEFINED = 1 << 11;
+    constexpr static u32 HORIZONTALLY_SQUASHABLE_DEFINED = 1 << 12;
+    constexpr static u32 VERTICALLY_SQUASHABLE_DEFINED = 1 << 13;
+    constexpr static u32 NATURAL_WIDTH_DEFINED = 1 << 14;
+    constexpr static u32 NATURAL_HEIGHT_DEFINED = 1 << 15;
+    constexpr static u32 TOP_MARGIN_DEFINED = 1 << 16;
+    constexpr static u32 RIGHT_MARGIN_DEFINED = 1 << 17;
+    constexpr static u32 BOTTOM_MARGIN_DEFINED = 1 << 18;
+    constexpr static u32 LEFT_MARGIN_DEFINED = 1 << 19;
+    constexpr static u32 EFFECT_DEFINED = 1 << 20;
+    constexpr static u32 EFFECT_OPACITY_DEFINED = 1 << 21;
+    constexpr static u32 IGNORED_BY_SEARCH_DEFINED = 1 << 22;
+    constexpr static u32 NEVER_HIDE_BY_SEARCH_DEFINED = 1 << 23;
+
+    constexpr static u16 HORIZONTALLY_STRETCHABLE_VALUE1 = 1 << 0; // first bit definingStretchRule
+    constexpr static u16 HORIZONTALLY_STRETCHABLE_VALUE2 = 1 << 1; // second bit definingStretchRule
+    constexpr static u16 VERTICALLY_STRETCHABLE_VALUE1 = 1 << 2; // first bit definingStretchRule
+    constexpr static u16 VERTICALLY_STRETCHABLE_VALUE2 = 1 << 3; // second bit definingStretchRule
+    constexpr static u16 VERTICALLY_SQUASHABLE_VALUE1 = 1 << 4;
+    constexpr static u16 VERTICALLY_SQUASHABLE_VALUE2 = 1 << 5;
+    constexpr static u16 HORIZONTALLY_SQUASHABLE_VALUE1 = 1 << 6;
+    constexpr static u16 HORIZONTALLY_SQUASHABLE_VALUE2 = 1 << 7;
+    constexpr static u16 IGNORED_BY_SEARCH_VALUE = 1 << 8;
+    constexpr static u16 NEVER_HIDE_BY_SEARCH_VALUE = 1 << 9;
+    u32 definedFlags = 0;
+    u16 valueFlags = 0;
+    /** Align of the internal content, for simple elements like button, label,
+     * this will take effect only when the size of the element is bigger than needed.
+     * For layouts this affects the default align of the single elements. */
+    HorizontalAlign horizontalAlign = HorizontalAlign::Left;
+    VerticalAlign verticalAlign = VerticalAlign::Top;
+    i32 minimalWidth = 0;
+    i32 minimalHeight = 0;
+    i32 naturalWidth = 0;
+    i32 naturalHeight = 0;
+    i32 maximalWidth = 0;
+    i32 maximalHeight = 0;
+    i16 topPadding = 0;
+    i16 rightPadding = 0;
+    i16 bottomPadding = 0;
+    i16 leftPadding = 0;
+    i16 topMargin = 0;
+    i16 rightMargin = 0;
+    i16 bottomMargin = 0;
+    i16 leftMargin = 0;
+    const Effect* effect = nullptr;
+    f32 effectOpacity = 1;
+    std::UniquePtr<std::String> tooltip;
+  };
+}
+
+namespace agui
+{
+  agui::StretchRule stretchRuleFromString(const std::String& string)
+  {
+    if (string == "off")
+      return StretchRule::Off;
+    if (string == "on")
+      return StretchRule::On;
+    if (string == "auto")
+      return StretchRule::Auto;
+    if (string == "stretch_and_expand")
+      return StretchRule::StretchAndExpand;
+    throw std::RuntimeError("Unknown stretch rule value: " + string);
+  }
+
+  std::String stretchRuleToString(StretchRule stretchRule)
+  {
+    switch (stretchRule)
+    {
+      case StretchRule::On: return "on";
+      case StretchRule::Off: return "off";
+      case StretchRule::Auto: return "auto";
+      case StretchRule::StretchAndExpand: return "stretch_and_expand";
+      default:;
+    }
+    return "invalid";
+  }
+}

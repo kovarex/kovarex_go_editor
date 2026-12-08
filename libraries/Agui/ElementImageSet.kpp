@@ -1,0 +1,589 @@
+namespace agui
+{
+  /** The image set is not the owner of the pictures, it just handles copies of the pointers */
+  class ElementImageSet
+  {
+  public:
+    enum class LayerType { Shadow, Base, Glow };
+
+    class Layer
+    {
+    public:
+      enum class Type : u8
+      {
+        None = 0, // Don't draw any background
+        Composition = 1 // Composite background by using corners and stretching sides + center
+      };
+
+      enum class DrawType : u8
+      {
+        Inner = 1, // Border is drawn on the inner part of the element
+        Outer = 0 // Border is drawn on the outer of the element
+      };
+
+      void draw(const PaintEvent& paintEvent,
+                const Rectangle& rectangle,
+                const agui::Point& absolutePosition,
+                f32 opacity = 1.0f,
+                Color tint = Color(1, 1, 1, 1)) const
+      {
+        const auto hSpacingAfter = [&this](i32 col)
+        {
+          return this.overallTilingHorizontalSpacing ?
+                 this.overallTilingHorizontalSpacing :
+                 (col < i32(this.customHorizontalSpacings.size())) ?
+                 this.customHorizontalSpacings[col] :
+                 0;
+        };
+        const auto vSpacingAfter = [&this](i32 row)
+        {
+          return this.overallTilingVerticalSpacing ?
+                 this.overallTilingVerticalSpacing :
+                 (row < i32(this.customVerticalSpacings.size())) ?
+                 this.customVerticalSpacings[row] :
+                 0;
+        };
+
+        if (this.drawType == DrawType::Inner)
+          if (this.overallTilingHorizontalSize == 0 && this.customHorizontalSizes.empty())
+            if (this.overallTilingVerticalSize == 0)
+              this.drawInner(paintEvent, rectangle, absolutePosition, tint, opacity);
+            else
+              for (i32 y = 0, yPos = this.overallTilingVerticalPadding; yPos < rectangle.getHeight(); yPos += (this.overallTilingVerticalSize + vSpacingAfter(y)), y++)
+                this.drawInner(paintEvent, Rectangle(rectangle.x + this.overallTilingHorizontalPadding,
+                                                     rectangle.y + yPos,
+                                                     rectangle.width - this.overallTilingHorizontalPadding * 2,
+                                                     this.overallTilingVerticalSize), absolutePosition, tint, opacity);
+          else if (this.overallTilingVerticalSize == 0)
+            for (i32 x = 0, xPos = this.overallTilingHorizontalPadding; xPos < rectangle.getWidth(); xPos += (this.overallTilingHorizontalSize + hSpacingAfter(x)), x++)
+              this.drawInner(paintEvent, Rectangle(rectangle.x + xPos,
+                                                   rectangle.y + this.overallTilingVerticalPadding,
+                                                   this.overallTilingHorizontalSize,
+                                                   rectangle.height), absolutePosition, tint, opacity);
+          else if (!this.customHorizontalSizes.empty())
+            for (i32 x = 0, xPos = this.overallTilingHorizontalPadding; x < i32(this.customHorizontalSizes.size()); xPos += (this.customHorizontalSizes[x] + hSpacingAfter(x)), x++)
+              for (i32 y = 0, yPos = this.overallTilingVerticalPadding; yPos < rectangle.getHeight(); yPos += (this.overallTilingVerticalSize + vSpacingAfter(y)), y++)
+                this.drawInner(paintEvent, Rectangle(rectangle.x + xPos,
+                                                     rectangle.y + yPos,
+                                                     this.customHorizontalSizes[x],
+                                                     this.overallTilingVerticalSize), absolutePosition, tint, opacity);
+          else
+          {
+            bool firstYSet = false;
+            i32 firstValidY = 0;
+            i32 firstValidYPos = this.overallTilingVerticalPadding;
+            for (i32 x = 0, xPos = this.overallTilingHorizontalPadding; xPos < rectangle.getWidth(); xPos += (this.overallTilingHorizontalSize + hSpacingAfter(x)), x++)
+            {
+              bool drewInY = false;
+              for (i32 y = firstValidY, yPos = firstValidYPos; yPos < rectangle.getHeight(); yPos += (this.overallTilingVerticalSize + vSpacingAfter(y)), y++)
+              {
+                Rectangle areaToDraw = Rectangle(rectangle.x + xPos,
+                                                 rectangle.y + yPos,
+                                                 this.overallTilingHorizontalSize,
+                                                 this.overallTilingVerticalSize);
+                if (this.drawInner(paintEvent, areaToDraw, absolutePosition, tint, opacity))
+                {
+                  if (!firstYSet)
+                  {
+                    firstYSet = true;
+                    firstValidY = y;
+                    firstValidYPos = yPos;
+                  }
+                  drewInY = true;
+                }
+                else if (drewInY)
+                  break;
+              }
+            }
+          }
+        else
+          this.drawOuter(paintEvent, rectangle, absolutePosition, tint, opacity);
+      }
+
+      bool operator==(const Layer& other) const = default;
+    private:
+      bool drawInner(const PaintEvent& paintEvent, const Rectangle& rectangle, const agui::Point& absolutePosition, const Color& tint, f32 dynamicOpacity) const
+      {
+        if (!paintEvent.graphics()->isClippingRectEmpty())
+          if (!paintEvent.graphics()->getClippingRectangle().collide(rectangle + absolutePosition))
+            return false;
+
+        if (this.backgroundBlurSigma > 0)
+        {
+          if (!paintEvent.graphics()->isClippingRectEmpty())
+          {
+            const Rectangle clipRectangle = paintEvent.graphics()->getClippingRectangle() - absolutePosition;
+            i32 x1 = std::max(clipRectangle.getLeft(), rectangle.getLeft());
+            i32 x2 = std::min(clipRectangle.getRight(), rectangle.getRight());
+            i32 y1 = std::max(clipRectangle.getTop(), rectangle.getTop());
+            i32 y2 = std::min(clipRectangle.getBottom(), rectangle.getBottom());
+            if (x2 >= x1 && y2 >= y1)
+            {
+              const Rectangle toBlur = Rectangle(Point(x1, y1), Point(x2, y2));
+              paintEvent.graphics()->blurRectangle(toBlur, this.backgroundBlurSigma);
+            }
+          }
+          else
+            paintEvent.graphics()->blurRectangle(rectangle, this.backgroundBlurSigma);
+        }
+
+        switch (this.type)
+        {
+          case Type::Composition:
+          if (this.left || this.right || this.top || this.bottom)
+          {
+            i32 leftBorder = (this.leftTop ? this.leftTop->getWidth() : this.left ? this.left->getWidth() : 0) * Gui::scale;
+            i32 topBorder = (this.leftTop ? this.leftTop->getHeight() : this.rightTop ? this.rightTop->getHeight() : this.top ? this.top->getHeight() : 0) * Gui::scale;
+            i32 bottomBorder = (this.leftBottom ? this.leftBottom->getHeight() : this.rightBottom ? this.rightBottom->getHeight() : this.bottom ? this.bottom->getHeight() : 0) * Gui::scale;
+            i32 rightBorder = (this.rightTop ? this.rightTop->getWidth() : this.right ? this.right->getWidth() : 0) * Gui::scale;
+            i32 centerWidth = rectangle.getRight() - rectangle.getLeft() - leftBorder - rightBorder;
+            i32 centerHeight = rectangle.getBottom() - rectangle.getTop() - topBorder - bottomBorder;
+            Point previousOffset = paintEvent.graphics()->getOffset();
+            Graphics* graphics = paintEvent.graphics();
+            graphics->setOffset(Point(previousOffset.x + rectangle.getLeft(), previousOffset.y + rectangle.getTop()));
+
+            if (this.left)
+              if (this.leftTop && this.leftBottom)
+              {
+                paintEvent.graphics()->drawScaledTintedImage(this.leftTop,
+                                                             Point(0, 0),
+                                                             Dimension(leftBorder, topBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                this.drawTiled(graphics,
+                               this.left,
+                               Point(0, topBorder),
+                               Dimension(leftBorder, centerHeight),
+                               tint,
+                               this.opacity * dynamicOpacity,
+                               (this.tilingFlags & This::LEFT_TILING) ? This::TILE_VERTICALLY : 0);
+                paintEvent.graphics()->drawScaledTintedImage(this.leftBottom,
+                                                             Point(0, topBorder + centerHeight),
+                                                             Dimension(leftBorder, bottomBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+              }
+              else if (this.leftTop)
+              {
+                paintEvent.graphics()->drawScaledTintedImage(this.leftTop,
+                                                             Point(0, 0),
+                                                             Dimension(leftBorder, topBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                this.drawTiled(graphics,
+                               this.left,
+                               Point(0, topBorder),
+                               Dimension(leftBorder, centerHeight),
+                               tint,
+                               this.opacity * dynamicOpacity,
+                               (this.tilingFlags & This::LEFT_TILING) ? This::TILE_VERTICALLY : 0);
+              }
+              else if (this.leftBottom)
+              {
+                this.drawTiled(graphics,
+                               this.left,
+                               Point(0, topBorder),
+                               Dimension(leftBorder, centerHeight),
+                               tint,
+                               this.opacity * dynamicOpacity,
+                               (this.tilingFlags & This::LEFT_TILING) ? This::TILE_VERTICALLY : 0);
+                paintEvent.graphics()->drawScaledTintedImage(this.leftBottom,
+                                                             Point(0, topBorder + centerHeight),
+                                                             Dimension(leftBorder, bottomBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+              }
+              else
+                this.drawTiled(graphics,
+                               this.left,
+                               Point(0, 0),
+                               Dimension(leftBorder, rectangle.getHeight()),
+                               tint,
+                               this.opacity * dynamicOpacity,
+                               (this.tilingFlags & This::LEFT_TILING) != 0 ? This::TILE_VERTICALLY : 0);
+
+            this.drawTiled(graphics,
+                           this.center,
+                           Point(leftBorder, this.top ? topBorder : 0),
+                           Dimension(centerWidth,
+                                     centerHeight + (this.top ? 0 : topBorder) + (this.bottom ? 0 : bottomBorder)),
+                           tint,
+                           this.opacity * dynamicOpacity,
+                           ((this.tilingFlags & This::CENTER_TILING_HORIZONTAL) ? This::TILE_HORIZONTALLY : 0) |
+                           ((this.tilingFlags & This::CENTER_TILING_VERTICAL) ? This::TILE_VERTICALLY : 0));
+
+            if (this.right)
+              if (this.rightTop && this.rightBottom)
+              {
+                paintEvent.graphics()->drawScaledTintedImage(this.rightTop,
+                                                             Point(rectangle.getWidth() - rightBorder, 0),
+                                                             Dimension(rightBorder, topBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                paintEvent.graphics()->drawScaledTintedImage(this.right,
+                                                             Point(rectangle.getWidth() - rightBorder, topBorder),
+                                                             Dimension(rightBorder, centerHeight),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                paintEvent.graphics()->drawScaledTintedImage(this.rightBottom,
+                                                             Point(rectangle.getWidth() - rightBorder, topBorder + centerHeight),
+                                                             Dimension(rightBorder, bottomBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+              }
+              else if (this.rightTop)
+              {
+                paintEvent.graphics()->drawScaledTintedImage(this.rightTop,
+                                                             Point(rectangle.getWidth() - rightBorder, 0),
+                                                             Dimension(rightBorder, topBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                paintEvent.graphics()->drawScaledTintedImage(this.right,
+                                                             Point(rectangle.getWidth() - rightBorder, topBorder),
+                                                             Dimension(rightBorder, centerHeight),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+              }
+              else if (this.rightBottom)
+              {
+                paintEvent.graphics()->drawScaledTintedImage(this.right,
+                                                             Point(rectangle.getWidth() - rightBorder, topBorder),
+                                                             Dimension(rightBorder, centerHeight),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                paintEvent.graphics()->drawScaledTintedImage(this.rightBottom,
+                                                             Point(rectangle.getWidth() - rightBorder, topBorder + centerHeight),
+                                                             Dimension(rightBorder, bottomBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+              }
+              else
+                paintEvent.graphics()->drawScaledTintedImage(this.right,
+                                                             Point(rectangle.getWidth() - rightBorder, 0),
+                                                             Dimension(rightBorder, rectangle.getHeight()),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+            if (this.top)
+              this.drawTiled(graphics,
+                             this.top,
+                             Point(leftBorder, 0),
+                             Dimension(centerWidth, topBorder),
+                             tint,
+                             this.opacity * dynamicOpacity,
+                             (this.tilingFlags & This::TOP_TILING) ? This::TILE_HORIZONTALLY : 0);
+            if (this.bottom)
+              this.drawTiled(graphics,
+                             this.bottom,
+                             Point(leftBorder, topBorder + centerHeight),
+                             Dimension(centerWidth, bottomBorder),
+                             tint,
+                             this.opacity * dynamicOpacity,
+                             (this.tilingFlags & This::BOTTOM_TILING) ? This::TILE_HORIZONTALLY : 0);
+
+            paintEvent.graphics()->setOffset(previousOffset);
+          }
+          else
+          {
+            if (this.stretchMonolithImageToSize)
+              paintEvent.graphics()->drawScaledTintedImage(this.center, rectangle.getLeftTop(), rectangle.getSize(), tint, this.opacity * dynamicOpacity);
+            else
+            {
+              i32 targetWidth = this.center->getWidth();
+              i32 targetHeight = this.center->getHeight();
+
+              if (rectangle.width < targetWidth)
+              {
+                targetHeight = targetHeight * f32(rectangle.width) / f32(targetWidth);
+                targetWidth = rectangle.width;
+              }
+
+              if (rectangle.height < targetHeight)
+              {
+                targetWidth = targetWidth * f32(rectangle.height) / f32(targetHeight);
+                targetHeight = rectangle.height;
+              }
+
+              paintEvent.graphics()->drawScaledTintedImage(this.center,
+                                                           Point((rectangle.width - targetWidth) / 2,
+                                                                 (rectangle.height - targetHeight) / 2),
+                                                           Dimension(targetWidth, targetHeight),
+                                                           tint);
+            }
+          }
+          case Type::None:
+        }
+
+        return true;
+      }
+
+      void drawOuter(const PaintEvent& paintEvent, const Rectangle& rectangle, const agui::Point& absolutePosition, const Color& tint, f32 dynamicOpacity) const
+      {
+        if (!paintEvent.graphics()->isClippingRectEmpty())
+          if (!paintEvent.graphics()->getClippingRectangle().collide(rectangle + absolutePosition))
+            return;
+
+        switch (this.type)
+        {
+          case Type::Composition:
+            if (this.left || this.right || this.top || this.bottom)
+            {
+              i32 leftBorder = (this.leftTop ? this.leftTop->getWidth() : this.left ? this.left->getWidth() : 0) * Gui::scale;
+              i32 topBorder = (this.leftTop ? this.leftTop->getHeight() : this.rightTop ? this.rightTop->getHeight() : this.top ? this.top->getHeight() : 0) * Gui::scale;
+              i32 bottomBorder = (this.leftBottom ? this.leftBottom->getHeight() : this.rightBottom ? this.rightBottom->getHeight() : this.bottom ? this.bottom->getHeight() : 0) * Gui::scale;
+              i32 rightBorder = (this.rightTop ? this.rightTop->getWidth() : this.right ? this.right->getWidth() : 0) * Gui::scale;
+              i32 centerWidth = rectangle.getRight() - rectangle.getLeft() + (this.rightOuterBorderShift - this.leftOuterBorderShift) * Gui::scale;
+              i32 verticalCorrection = (this.bottomOuterBorderShift - this.topOuterBorderShift ) * Gui::scale;
+              i32 centerHeight = rectangle.getBottom() - rectangle.getTop() + verticalCorrection;
+              Point previousOffset = paintEvent.graphics()->getOffset();
+              paintEvent.graphics()->setOffset(Point(previousOffset.x + rectangle.getLeft() - leftBorder + this.leftOuterBorderShift * Gui::scale,
+                                                     previousOffset.y + rectangle.getTop() - topBorder + this.topOuterBorderShift * Gui::scale));
+
+              if (this.left)
+              {
+                if (this.leftTop)
+                  paintEvent.graphics()->drawScaledTintedImage(this.leftTop,
+                                                               Point(0, 0),
+                                                               Dimension(this.leftTop->getWidth() * Gui::scale, this.leftTop->getHeight() * Gui::scale),
+                                                               tint,
+                                                               this.opacity * dynamicOpacity);
+                paintEvent.graphics()->drawScaledTintedImage(this.left,
+                                                             Point(0, this.leftTop ? topBorder : 0),
+                                                             Dimension(this.left->getWidth() * Gui::scale, rectangle.getHeight() + (this.leftTop ? 0 : topBorder) + (this.leftBottom ? 0 : bottomBorder) + verticalCorrection),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                if (this.leftBottom)
+                  paintEvent.graphics()->drawScaledTintedImage(this.leftBottom,
+                                                               Point(0, topBorder + centerHeight),
+                                                               Dimension(leftBorder, bottomBorder),
+                                                               tint,
+                                                               this.opacity * dynamicOpacity);
+              }
+
+              if (this.right)
+              {
+                if (this.rightTop)
+                  paintEvent.graphics()->drawScaledTintedImage(this.rightTop,
+                                                               Point(leftBorder + centerWidth, 0),
+                                                               Dimension(this.rightTop->getWidth() * Gui::scale, this.rightTop->getHeight() * Gui::scale),
+                                                               tint,
+                                                               this.opacity * dynamicOpacity);
+                paintEvent.graphics()->drawScaledTintedImage(this.right,
+                                                             Point(leftBorder + centerWidth + rightBorder - this.right->getWidth() * Gui::scale, this.rightTop ? topBorder : 0),
+                                                             Dimension(this.right->getWidth() * Gui::scale, rectangle.getHeight() + (this.rightTop ? 0 : topBorder) + (this.rightBottom ? 0 : bottomBorder) + verticalCorrection),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+                if (this.rightBottom)
+                  paintEvent.graphics()->drawScaledTintedImage(this.rightBottom,
+                                                               Point(leftBorder + centerWidth, topBorder + centerHeight),
+                                                               Dimension(rightBorder, bottomBorder),
+                                                               tint,
+                                                               this.opacity * dynamicOpacity);
+              }
+
+              if (this.top)
+                paintEvent.graphics()->drawScaledTintedImage(this.top,
+                                                             Point(leftBorder, 0),
+                                                             Dimension(centerWidth, this.top->getHeight() * Gui::scale),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+              if (this.bottom)
+                paintEvent.graphics()->drawScaledTintedImage(this.bottom,
+                                                             Point(leftBorder, topBorder + centerHeight),
+                                                             Dimension(centerWidth, bottomBorder),
+                                                             tint,
+                                                             this.opacity * dynamicOpacity);
+
+              paintEvent.graphics()->drawScaledTintedImage(this.center,
+                                                           Point(leftBorder, this.top ? topBorder : 0),
+                                                           Dimension(centerWidth,
+                                                                     centerHeight + (this.top ? 0 : topBorder) + (this.bottom ? 0 : bottomBorder)),
+                                                           tint,
+                                                           this.opacity * dynamicOpacity);
+
+              paintEvent.graphics()->setOffset(previousOffset);
+            }
+            else // only center is drawn
+            {
+              if (this.stretchMonolithImageToSize)
+              {
+                Point previousOffset = paintEvent.graphics()->getOffset();
+                paintEvent.graphics()->setOffset(Point(previousOffset.x + rectangle.getLeft() + this.leftOuterBorderShift * Gui::scale,
+                                                       previousOffset.y + rectangle.getTop() + this.topOuterBorderShift * Gui::scale));
+                paintEvent.graphics()->drawScaledTintedImage(this.center,
+                                                             Point(0, 0),
+                                                             Dimension(rectangle.getWidth() + (this.rightOuterBorderShift - this.leftOuterBorderShift) * Gui::scale,
+                                                                       rectangle.getHeight() + (this.bottomOuterBorderShift - this.topOuterBorderShift) * Gui::scale),
+                                                             tint);
+                paintEvent.graphics()->setOffset(previousOffset);
+              }
+              else
+              {
+                i32 targetWidth = this.center->getWidth() * Gui::instance->scale;
+                i32 targetHeight = this.center->getHeight() * Gui::instance->scale;
+
+                paintEvent.graphics()->drawScaledTintedImage(this.center,
+                                                             Point(rectangle.getLeft() + (rectangle.width - targetWidth) / 2,
+                                                                   rectangle.getTop() + (rectangle.height - targetHeight) / 2),
+                                                             Dimension(targetWidth, targetHeight),
+                                                             tint);
+              }
+            }
+          case Type::None:
+        }
+      }
+
+    public:
+
+      i32 getTopBorder() const
+      {
+        switch (this.type)
+        {
+          case Type::Composition: return this.topMonolithBorder * Gui::scale;
+          case Type::None: return 0;
+          default: return 0;
+        }
+      }
+
+      i32 getRightBorder() const
+      {
+        switch (this.type)
+        {
+          case Type::Composition: return this.rightMonolithBorder * Gui::scale;
+          case Type::None: return 0;
+          default: return 0;
+        }
+      }
+
+      i32 getBottomBorder() const
+      {
+        switch (this.type)
+        {
+          case Type::Composition: return this.bottomMonolithBorder * Gui::scale;
+          case Type::None: return 0;
+          default: return 0;
+        }
+      }
+
+      i32 getLeftBorder() const
+      {
+        switch (this.type)
+        {
+          case Type::Composition: return this.leftMonolithBorder * Gui::scale;
+          case Type::None: return 0;
+          default: return 0;
+        }
+      }
+
+      i32 getHorizontalBorder() const { return this.getLeftBorder() + this.getRightBorder(); }
+      i32 getVerticalBorder() const { return this.getTopBorder() + this.getBottomBorder(); }
+
+      i32 getMinimalHeight() const
+      {
+        if (this.type != Type::Composition)
+          return 0;
+        if (this.getTopBorder() > 0 && this.getBottomBorder() > 0)
+          return this.getTopBorder() + this.getBottomBorder();
+        if (this.left)
+          return this.left->getHeight() * Gui::scale;
+        return 0;
+      }
+
+      i32 getMaxBorder() const
+      {
+        return std::max({this.getTopBorder(), this.getRightBorder(), this.getBottomBorder(), this.getLeftBorder(),
+                         this.getHorizontalBorder(), this.getVerticalBorder()});
+      }
+
+    private:
+      static const u8 TILE_HORIZONTALLY = 1 << 0;
+      static const u8 TILE_VERTICALLY = 1 << 1;
+
+      void drawTiled(Graphics* graphics,
+                     const Image* image,
+                     const Point& where,
+                     const Dimension& totalSize,
+                     const Color& tint,
+                     f32 opacity,
+                     u8 tilingFlags) const
+      {
+        if (image->getHeight() == 0 || image->getWidth() == 0)
+          return;
+
+        i32 rightEdge = where.x + totalSize.width - image->getWidth() * Gui::instance->scale;
+        i32 bottomEdge = where.y + totalSize.height - image->getHeight() * Gui::instance->scale;
+
+        if (tilingFlags & This::TILE_HORIZONTALLY)
+          if (tilingFlags & This::TILE_VERTICALLY)
+            for (i32 y = where.y; y <= bottomEdge; y += image->getHeight() * Gui::instance->scale)
+              for (i32 x = where.x; x <= rightEdge; x += image->getWidth() * Gui::instance->scale)
+                graphics->drawTintedImage(image, Point(x, y), Point(0, 0), Dimension(image->getWidth() * Gui::instance->scale, image->getHeight() * Gui::instance->scale), tint, opacity);
+          else
+            for (i32 x = where.x; x <= rightEdge; x += image->getWidth() * Gui::instance->scale)
+              graphics->drawScaledTintedImage(image, Point(x, where.y), Dimension(image->getWidth() * Gui::instance->scale, totalSize.height), tint, opacity);
+        else
+          if (tilingFlags & This::TILE_VERTICALLY)
+            for (i32 y = where.y; y <= bottomEdge; y += image->getHeight() * Gui::instance->scale)
+              graphics->drawScaledTintedImage(image, Point(where.x, y), Dimension(totalSize.width, image->getHeight() * Gui::instance->scale), tint, opacity);
+          else
+            graphics->drawScaledTintedImage(image, Point(where.x, where.y), totalSize, tint, opacity);
+      }
+
+    public:
+      static const u8 LEFT_TILING = 1 << 0;
+      static const u8 RIGHT_TILING = 1 << 1;
+      static const u8 TOP_TILING = 1 << 2;
+      static const u8 BOTTOM_TILING = 1 << 3;
+      static const u8 CENTER_TILING_VERTICAL = 1 << 4;
+      static const u8 CENTER_TILING_HORIZONTAL = 1 << 5;
+
+      Type type = Type::None;
+      DrawType drawType = DrawType::Inner;
+      bool stretchMonolithImageToSize = true;
+      u8 tilingFlags = 0;
+      u16 overallTilingHorizontalSize = 0;
+      u16 overallTilingHorizontalSpacing = 0;
+      u16 overallTilingHorizontalPadding = 0;
+      u16 overallTilingVerticalSize = 0;
+      u16 overallTilingVerticalSpacing = 0;
+      u16 overallTilingVerticalPadding = 0;
+      std::Vector<u32> customHorizontalSizes;
+      std::Vector<i32> customHorizontalSpacings;
+      std::Vector<i32> customVerticalSpacings;
+      i32 topMonolithBorder = 0;
+      i32 rightMonolithBorder = 0;
+      i32 bottomMonolithBorder = 0;
+      i32 leftMonolithBorder = 0;
+      i32 topOuterBorderShift = 0;
+      i32 bottomOuterBorderShift = 0;
+      i32 leftOuterBorderShift = 0;
+      i32 rightOuterBorderShift = 0;
+      ValueComparePointer<Image> leftTop , rightTop, leftBottom, rightBottom;
+      ValueComparePointer<Image> top, right, bottom, left;
+      ValueComparePointer<Image> center;
+      f32 opacity = 0;
+      f32 backgroundBlurSigma = 0;
+    };
+
+    bool operator==(const ElementImageSet& other) const = default;
+    i32 getTopBorder() const { return this.base.getTopBorder(); }
+    i32 getRightBorder() const { return this.base.getRightBorder(); }
+    i32 getBottomBorder() const { return this.base.getBottomBorder(); }
+    i32 getLeftBorder() const { return this.base.getLeftBorder(); }
+    i32 getHorizontalBorder() const { return this.base.getHorizontalBorder(); }
+    i32 getVerticalBorder() const { return this.base.getVerticalBorder(); }
+    i32 getMinimalHeight() const { return this.base.getMinimalHeight(); }
+
+    const Layer& getLayer(LayerType layerType) const
+    {
+      switch (layerType)
+      {
+        case LayerType::Shadow: return this.shadow;
+        case LayerType::Base: return this.base;
+        case LayerType::Glow: return this.glow;
+      }
+      throw std::RuntimeError("Invalid layer type");
+    }
+
+    Layer shadow, base, glow;
+  };
+}

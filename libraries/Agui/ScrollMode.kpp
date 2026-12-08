@@ -1,0 +1,5 @@
+enum class ScrollMode : u8
+{
+  TopThird,
+  InView
+};

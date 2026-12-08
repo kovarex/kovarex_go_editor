@@ -1,0 +1,69 @@
+suite GameInfo
+{
+  using PageOfTestGameInfo = ui::Pages::Page;
+
+  agui::Window& openGameInfo(TestScenarioGui& scenario)
+  {
+    scenario.clickSelectText("Game info");
+    require(scenario.pageOpen(PageOfTestGameInfo::GameInfo));
+    return scenario.pages().gameInfo.root();
+  }
+
+  test Apply
+  {
+    TestScenarioGui scenario;
+    agui::Window& page = openGameInfo(scenario);
+    scenario.fillField(page, "Event", "Test cup");
+    scenario.fillField(page, "Result", "B+R");
+    scenario.clickSelectText("Apply", page);
+
+    require(!scenario.pages().isOpen());
+    require(scenario.game().root().get("EV") == "Test cup");
+    require(scenario.game().root().get("RE") == "B+R");
+    require(scenario.game().modified());
+  }
+
+  test EnterApplies
+  {
+    TestScenarioGui scenario;
+    agui::Window& page = openGameInfo(scenario);
+    scenario.fillField(page, "Place", "Prague");
+    scenario.pressEnter();
+
+    require(!scenario.pages().isOpen());
+    require(scenario.game().root().get("PC") == "Prague");
+  }
+
+  test BackChangesNothing
+  {
+    TestScenarioGui scenario;
+    agui::Window& page = openGameInfo(scenario);
+    scenario.fillField(page, "Event", "Never");
+    scenario.clickSelectText("Back", page);
+
+    require(!scenario.pages().isOpen());
+    require(scenario.game().root().get("EV") == "");
+    require(!scenario.game().modified());
+  }
+
+  test ShowsWhatTheGameSays
+  {
+    TestScenarioGui scenario;
+    agui::Window& page = openGameInfo(scenario);
+    scenario.fillField(page, "Black", "Takemiya");
+    scenario.pressEnter();
+
+    openGameInfo(scenario);
+    require(scenario.field(page, "Black")->getText() == "Takemiya");
+  }
+
+  test UndoTakesItBack
+  {
+    TestScenarioGui scenario;
+    agui::Window& page = openGameInfo(scenario);
+    scenario.fillField(page, "Event", "Oops");
+    scenario.pressEnter();
+    scenario.press(KEY_Z, GuiControl::Ctrl);
+    require(scenario.game().root().get("EV") == "");
+  }
+}

@@ -1,0 +1,65 @@
+namespace agui
+{
+  class SwitchStyle : public Style
+  {
+  private:
+  public:
+
+    SwitchStyle(const SwitchStyle* parent = nullptr)
+      : SwitchStyle(nullptr, parent)
+    {}
+
+    SwitchStyle(Switch* relatedWidget, const SwitchStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const SwitchStyle* getParent() const { return static_cast<const SwitchStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.leftButtonPosition.reset();
+      this.middleButtonPosition.reset();
+      this.rightButtonPosition.reset();
+      this.backgroundDefault = nullptr;
+      this.backgroundHover = nullptr;
+      this.backgroundDisabled = nullptr;
+      this.activeLabelStyle.reset();
+      this.inactiveLabelStyle.reset();
+      this.buttonStyle.reset();
+    }
+
+    u32 getLeftButtonPosition() const { return this.getProperty(&SwitchStyle::leftButtonPosition); }
+    void setLeftButtonPosition(u32 leftButtonPosition) { this.leftButtonPosition = leftButtonPosition; }
+    u32 getMiddleButtonPosition() const { return this.getProperty(&SwitchStyle::middleButtonPosition); }
+    void setMiddleButtonPosition(u32 middleButtonPosition) { this.middleButtonPosition = middleButtonPosition; }
+    u32 getRightButtonPosition() const { return this.getProperty(&SwitchStyle::rightButtonPosition); }
+    void setRightButtonPosition(u32 rightButtonPosition) { this.rightButtonPosition = rightButtonPosition; }
+    const Image* getBackgroundDefault() const { return this.getProperty(&SwitchStyle::backgroundDefault); }
+    void setBackgroundDefault(const Image* backgroundDefault) { this.backgroundDefault = backgroundDefault; }
+    const Image* getBackgroundHover() const { return this.getProperty(&SwitchStyle::backgroundHover); }
+    void setBackgroundHover(const Image* backgroundHover) { this.backgroundHover = backgroundHover; }
+    const Image* getBackgroundDisabled() const { return this.getProperty(&SwitchStyle::backgroundDisabled); }
+    void setBackgroundDisabled(const Image* backgroundDisabled) { this.backgroundDisabled = backgroundDisabled; }
+    const LabelStyle* getActiveLabelStyle() const { return this.getProperty(&SwitchStyle::activeLabelStyle); }
+    LabelStyle* initActiveLabelStyle() { return this.initProperty(&SwitchStyle::activeLabelStyle); }
+    const LabelStyle* getInactiveLabelStyle() const { return this.getProperty(&SwitchStyle::inactiveLabelStyle); }
+    LabelStyle* initInactiveLabelStyle() { return this.initProperty(&SwitchStyle::inactiveLabelStyle); }
+    const ButtonStyle* getButtonStyle() const { return this.getProperty(&SwitchStyle::buttonStyle); }
+    ButtonStyle* initButtonStyle() { return this.initProperty(&SwitchStyle::buttonStyle); }
+
+  private:
+    std::Optional<u32> leftButtonPosition; // relative offset from the background
+    std::Optional<u32> middleButtonPosition;
+    std::Optional<u32> rightButtonPosition;
+    const Image* backgroundDefault = nullptr;
+    const Image* backgroundHover = nullptr;
+    const Image* backgroundDisabled = nullptr;
+    std::UniquePtr<LabelStyle> activeLabelStyle;
+    std::UniquePtr<LabelStyle> inactiveLabelStyle;
+    std::UniquePtr<ButtonStyle> buttonStyle;
+  };
+}

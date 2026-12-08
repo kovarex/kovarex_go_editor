@@ -1,0 +1,78 @@
+// A move is only ever recorded once under one parent: pasting a variation
+// that starts the same way as one already there goes into that one.
+suite Paste
+{
+  test CopiedBranchPastedWhereItIsMergesIntoIt
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15);
+    scenario.clickPoint(15, 3);
+
+    scenario.clickSelectText("|<");
+    scenario.clickSelectText(">");
+    scenario.clickSelectText("Copy");
+    scenario.clickSelectText("|<");
+    scenario.clickSelectText("Paste");
+
+    const sgf::Node& root = scenario.game().root();
+    require(root.childCount() == usize(1));
+    require(root.child(0).childCount() == usize(1));
+    require(root.child(0).child(0).childCount() == usize(1));
+    require(&scenario.game().current() == &root.child(0));
+    require(scenario.shows("Merged into the variation that was already here."));
+  }
+
+  test OnlyTheNewPartBranchesOff
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickPoint(15, 15);
+    scenario.clickSelectText("|<");
+
+    require(scenario.game().pasteBranch("(;B[dd];W[dp];B[pd])").ok);
+
+    const sgf::Node& root = scenario.game().root();
+    require(root.childCount() == usize(1));
+    const sgf::Node& black = root.child(0);
+    require(black.childCount() == usize(2));
+    require(black.child(0).get("W") == "pp");
+    require(black.child(1).get("W") == "dp");
+    require(black.child(1).childCount() == usize(1));
+  }
+
+  test VariationsOfOneRecordMergeWithEachOther
+  {
+    TestScenarioGui scenario;
+    require(scenario.game().pasteBranch("(;GM[1]SZ[19](;B[dd];W[pp])(;B[dd];W[dp])(;B[pd]))").ok);
+
+    const sgf::Node& root = scenario.game().root();
+    require(root.childCount() == usize(2));
+    require(root.child(0).get("B") == "dd");
+    require(root.child(0).childCount() == usize(2));
+    require(root.child(1).get("B") == "pd");
+  }
+
+  test TheCommentsOfBothAreKept
+  {
+    TestScenarioGui scenario;
+    require(scenario.game().pasteBranch("(;B[dd]C[Mine])").ok);
+    scenario.clickSelectText("|<");
+    require(scenario.game().pasteBranch("(;B[dd]C[Theirs]TR[aa])").ok);
+
+    const sgf::Node& black = scenario.game().root().child(0);
+    require(scenario.game().root().childCount() == usize(1));
+    require(black.get("C") == "Mine\n\nTheirs");
+    require(black.get("TR") == "aa");
+  }
+
+  test ADifferentMoveIsStillANewVariation
+  {
+    TestScenarioGui scenario;
+    scenario.clickPoint(3, 3);
+    scenario.clickSelectText("|<");
+    require(scenario.game().pasteBranch("(;B[pp])").ok);
+
+    require(scenario.game().root().childCount() == usize(2));
+  }
+}

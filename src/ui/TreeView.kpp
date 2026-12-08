@@ -1,0 +1,468 @@
+// The game tree: every node of the record as a small button, moves left to
+// right, the main line along the top and each variation branching down off
+// the move it varies from. Click a node to go there; Shift or Ctrl and click
+// to select moves, for the Variation group's edits to act on instead. Drag a
+// node onto another to move it there with everything after it -- or, if it is
+// selected, the selection.
+//
+// Built from widgets like the rest -- a button per node, and the lines
+// between them as stretched pictures -- on a canvas in a scroll pane. It is
+// laid out again only when nodes come or go or the selection changes;
+// stepping through the game just moves the highlight.
+
+namespace ui {
+class TreeView : public agui::GenericTargetable {
+public:
+  TreeView(Theme& theme, const GoSprites& sprites)
+      : theme(theme)
+      , sprites(sprites)
+  {
+    this.pane.setHScrollPolicy(agui::ScrollPolicy::Auto);
+    this.pane.setVScrollPolicy(agui::ScrollPolicy::Auto);
+    this.canvas = &make<agui::EmptyWidget>();
+    this.pane.add(this.canvas);
+  }
+
+  TreeView(const TreeView&) = delete;
+  TreeView& operator=(const TreeView&) = delete;
+
+  agui::ScrollPane& widget() { return this.pane; }
+
+  // The game whose tree to show, or null. Not owned.
+  void show(Game* newGame)
+  {
+    this.game      = newGame;
+    this.shownTree = 0;
+    this.refresh();
+  }
+
+  // Lays the tree out again if the record's shape changed, and keeps the
+  // current node lit and in view. Cheap when nothing changed.
+  void refresh()
+  {
+    if (!this.game) {
+      if (this.shownTree != 0) {
+        this.canvas->clear();
+        this.buttons.clear();
+        this.litNode   = nullptr;
+        this.underNodes.clear();
+        this.shownTree = 0;
+      }
+      return;
+    }
+
+    // The selection changes which nodes are blue and where the + and - go:
+    // drawn again, like a change to the tree.
+    if (this.shownTree != this.game->treeRevision() || this.shownSelection != this.game->selectionRevision()) {
+      this.rebuild();
+      this.shownTree      = this.game->treeRevision();
+      this.shownSelection = this.game->selectionRevision();
+      this.shownRevision  = 0;
+    }
+
+    if (this.shownRevision != this.game->revision()) {
+      this.shownRevision = this.game->revision();
+      // The current node lit, and if its move lands on a stone, every node that
+      // put a stone on that point under it in orange.
+      const sgf::Node* now = &this.game->current();
+      const std::Optional<Game::StoneOnStone> onStone = this.game->stoneOnStone(*now);
+      std::Vector<const sgf::Node*> under = onStone ? onStone->stack : std::Vector<const sgf::Node*>();
+      if (now != this.litNode || under != this.underNodes) {
+        const sgf::Node* wasLit = this.litNode;
+        std::swap(this.underNodes, under);  // `under` is now the old ones
+        this.litNode = now;
+        this.restyle(wasLit);
+        for (const sgf::Node* n : under) this.restyle(n);
+        this.restyle(now);
+        for (const sgf::Node* n : this.underNodes) this.restyle(n);
+      }
+      if (const auto it = this.buttons.find(now); it != this.buttons.end()) {
+        this.pane.scrollToMakeWidgetVisible(it->second, ScrollMode::InView);
+      }
+      // A comment written or wiped here changes the node's mark, not the tree.
+      const sgf::Node& current = this.game->current();
+      if (current.get("C").empty() == this.commented.contains(&current)) {
+        this.shownTree = 0;
+        this.refresh();
+        return;
+      }
+    }
+  }
+
+  // The pane's size on screen.
+  void setSize(i32 width, i32 height)
+  {
+    if (width == this.pane.getWidth() && height == this.pane.getHeight()) return;
+    Pin(this.pane, this.pane.style, width, height);
+  }
+
+  // Whether each move's stone carries its number, as in CGoban: white on a
+  // black stone, black on a white one. The nodes are bigger then, for three
+  // digits to fit.
+  void setNumbers(bool on)
+  {
+    if (on == this.numbers) return;
+    this.numbers   = on;
+    this.shownTree = 0;  // laid out again, at the other size
+    this.refresh();
+  }
+
+  // What a drag and drop in the tree did, or why it didn't.
+  void onMoved(std::Function<void(const Outcome&)> callback) { this.moved = std::move(callback); }
+
+  // The button standing for `node`, or null if it has none (yet).
+  agui::Button* nodeButton(const sgf::Node& node) const
+  {
+    const auto it = this.buttons.find(&node);
+    return it == this.buttons.end() ? nullptr : it->second;
+  }
+
+private:
+  struct Placed {
+    sgf::Node* node;
+    i32        column;
+    i32        row;
+  };
+
+  void rebuild()
+  {
+    this.canvas->clear();
+    this.buttons.clear();
+    this.commented.clear();
+    // A drag still going is for nodes that may be gone.
+    if (this.dragIcon) agui::Gui::instance->remove(this.dragIcon);
+    this.dragFrom = nullptr;
+    this.dragIcon = nullptr;
+    this.litNode   = nullptr;
+    this.underNodes.clear();
+    this.placed.clear();
+    this.nextFree.clear();
+
+    this.placeLine(&this.game->root(), 0, 0);
+
+    std::HashMap<const sgf::Node*, std::Pair<i32, i32>> where;
+    i32 columns = 1, rows = 1;
+    for (const Placed& p : this.placed) {
+      where[p.node] = { p.column, p.row };
+      columns = std::max(columns, p.column + 1);
+      rows    = std::max(rows, p.row + 1);
+    }
+
+    const i32 PITCH = this.pitch();
+    const i32 NODE  = this.nodePx();
+    const i32 STONE = this.stonePx();
+
+    // Each move's number, counted as the board counts them: MN starts again
+    // from its value. A line is placed after the move it branches from, so the
+    // parent's number is always there.
+    std::HashMap<const sgf::Node*, i32> numberOf;
+    for (const Placed& p : this.placed) {
+      i32 number = p.node->parent() ? numberOf[p.node->parent()] : 0;
+      if (Game::MoveColor(*p.node) != Stone::None) {
+        const std::String& mn = p.node->get("MN");
+        number                = mn.empty() ? number + 1 : atoi(mn.c_str());
+      }
+      numberOf[p.node] = number;
+    }
+
+    // The lines first, so the nodes sit on top of them.
+    const auto picture = [&this](Sprite sprite, i32 x, i32 y, i32 w, i32 h) {
+      agui::ImageWidget& image = make<agui::ImageWidget>(this.sprites.image(sprite), true);
+      image.setIgnoredByInteraction(true);
+      Pin(image, image.style, w, h);
+      image.setLocation(x, y);
+      *this.canvas << image;
+    };
+    for (const Placed& p : this.placed) {
+      // On along the line to the next move.
+      if (p.node->childCount() > 0) picture(Sprite::TreeHorizontal, this.centre(p.column), PAD + p.row * PITCH, PITCH, PITCH);
+
+      // Down from the move a variation branches off, then across to it.
+      if (p.node->parent() && p.node->indexInParent() > 0) {
+        const auto [parentColumn, parentRow] = where[p.node->parent()];
+        if (p.row - 1 > parentRow) {
+          picture(Sprite::TreeVertical, PAD + parentColumn * PITCH, this.centre(parentRow), PITCH, (p.row - 1 - parentRow) * PITCH);
+        }
+        picture(Sprite::TreeDiagonal, this.centre(parentColumn), this.centre(p.row - 1), PITCH, PITCH);
+      }
+    }
+
+    for (const Placed& p : this.placed) {
+      agui::Button& button = make<agui::Button>(this.nodeStyle(*p.node));
+      button.setFocusable(false);
+      Pin(button, button.style, NODE, NODE);
+
+      const Stone color = Game::MoveColor(*p.node);
+      agui::ImageWidget& icon = make<agui::ImageWidget>(
+          this.sprites.image(color == Stone::Black   ? Sprite::BlackStone
+                             : color == Stone::White ? WhiteShell(u32(p.column) * 73856093u ^ u32(p.row) * 19349663u)
+                                                     : Sprite::TreeSetup));
+      icon.scaleToKeepTheRatio = true;
+      icon.setIgnoredByInteraction(true);
+      const bool pass = this.game->isPass(*p.node);
+      if (pass) icon.opacity = 0.4;  // a pass: a move, but no stone
+      button << icon;
+      Pin(icon, icon.style, STONE, STONE);
+
+      // A comment: a triangle, as CGoban has it -- in place of the number, or,
+      // on the bare stones, smaller so it fits on one.
+      const bool hasComment = !p.node->get("C").empty();
+      if (hasComment) {
+        const bool         onBlack = color == Stone::Black && !pass;
+        agui::ImageWidget& mark    = make<agui::ImageWidget>(
+            this.sprites.image(onBlack ? Sprite::TriangleLight : Sprite::TriangleDark));
+        mark.scaleToKeepTheRatio = true;
+        mark.setIgnoredByInteraction(true);
+        // Bigger where it stands for a number; no bigger than a set-up node's square.
+        const i32 size = this.numbers && color != Stone::None ? STONE * 5 / 4 : STONE;
+        Pin(mark, mark.style, size, size);
+        button << mark;
+        this.commented.insert(p.node);
+      } else if (this.numbers && color != Stone::None) {
+        // A pass has no stone to be dark or light on: the number goes on the
+        // background, like the dark one.
+        const bool light = color == Stone::Black && !pass;
+        agui::Label& number = agui::label(std::toString(numberOf[p.node]), light ? &this.theme.treeNumberLight
+                                                                                   : &this.theme.treeNumberDark);
+        number.setIgnoredByInteraction(true);
+        Pin(number, number.style, STONE, STONE);
+        button << number;
+      }
+      CentreIcon(button);
+
+      // A comment shows when the node is hovered, so commented moves can be found.
+      if (p.node->has("C")) button.setToolTip(p.node->get("C").substr(0, 300));
+
+      sgf::Node* node = p.node;
+      button.onClick(&this, [&this, node] { this.clicked(*node); });
+      // Dragged, it goes where it is dropped: a little way first, so a click
+      // that wobbles is still a click. And a click is when it is let go, so a
+      // press that starts a drag doesn't go anywhere.
+      button.setRequireMinimumDragDistance();
+      button.disableFireClickOnMouseDown();
+      button.onMouseDrag(&this, [&this, node, &button](const agui::MouseEvent& event) {
+        if (event.getButton() == agui::MouseButton::LEFT) this.dragged(*node, button.getAbsolutePosition() + event.getPosition());
+      });
+      button.onMouseUp(&this, [&this, &button](const agui::MouseEvent& event) { this.dropped(button.getLocation() + event.getPosition()); });
+      const i32 offset = (PITCH - NODE) / 2;
+      button.setLocation(PAD + p.column * PITCH + offset, PAD + p.row * PITCH + offset);
+      *this.canvas << button;
+      this.buttons[p.node] = &button;
+    }
+
+    // Where a branch leaves a selected move, on the line to it: a + to take the
+    // branch in, all of it; or, where more than one branch from there is in, a -
+    // on each to leave it out again. A line just going on is no branch.
+    for (const Placed& p : this.placed) {
+      const sgf::Node* from = p.node->parent();
+      if (!from || from->childCount() < 2 || !this.game->isSelected(*from)) continue;
+      const bool in = this.game->isSelected(*p.node);
+      i32 inFrom = 0;
+      for (usize k = 0; k < from->childCount(); ++k) inFrom += this.game->isSelected(from->child(k)) ? 1 : 0;
+      if (in && inFrom < 2) continue;
+
+      const auto [fromColumn, fromRow] = where[from];
+      // The middle of the line: across to the main line's next move, or the
+      // diagonal down to a variation.
+      const i32 x = this.centre(fromColumn) + PITCH / 2;
+      const i32 y = p.node->indexInParent() == 0 ? this.centre(fromRow) : this.centre(p.row - 1) + PITCH / 2;
+      agui::Button& toggle = agui::button(in ? "\xE2\x88\x92" : "+", nullptr, nullptr, &this.theme.treeBranchButton);
+      toggle.setFocusable(false);
+      toggle.setToolTip(in ? "Leave this branch out of the selection" : "Take this branch into the selection, all of it");
+      Pin(toggle, toggle.style, BRANCH_BUTTON_PX, BRANCH_BUTTON_PX);
+      toggle.setLocation(x - BRANCH_BUTTON_PX / 2, y - BRANCH_BUTTON_PX / 2);
+      const sgf::Node* branch = p.node;
+      toggle.onClick(&this, [&this, branch, in] { this.game->selectBranch(*branch, !in); });
+      *this.canvas << toggle;
+    }
+
+    Pin(*this.canvas, this.canvas->style, columns * PITCH + 2 * PAD, rows * PITCH + 2 * PAD);
+  }
+
+  // A node's button, from one node to the next, and the stone in it.
+  i32 nodePx() const { return this.numbers ? NUMBERED_NODE_PX : Theme::TREE_NODE_PX; }
+  i32 pitch() const { return this.nodePx() + 8; }
+  i32 stonePx() const { return this.nodePx() - 8; }
+  // The middle of a grid cell of the tree.
+  i32 centre(i32 cell) const { return PAD + cell * this.pitch() + this.pitch() / 2; }
+
+  // Places `start` and the first-child line that follows it on the first
+  // row free all the way along, then the variations off that line.
+  void placeLine(sgf::Node* start, i32 column, i32 minRow)
+  {
+    std::Vector<sgf::Node*> line;
+    for (sgf::Node* n = start;; n = &n->child(0)) {
+      line.push_back(n);
+      if (n->childCount() == 0) break;
+    }
+
+    // The row has to be free from the parent's column -- the branch's line
+    // drops down that one -- to the end of this line.
+    const i32 from = start->parent() ? column - 1 : column;
+    const i32 to   = column + i32(line.size()) - 1;
+    if (i32(this.nextFree.size()) <= to) this.nextFree.resize(usize(to) + 1, 0);
+    i32 row = minRow;
+    for (i32 k = from; k <= to; ++k) row = std::max(row, this.nextFree[usize(k)]);
+    for (i32 k = from; k <= to; ++k) this.nextFree[usize(k)] = row + 1;
+
+    for (usize i = 0; i < line.size(); ++i) this.placed.push_back(ui::TreeView::Placed{ line[i], column + i32(i), row });
+
+    // The variations, from the far end of the line back. A branch nearer the
+    // end is placed first and takes the rows nearest the line; one from
+    // further back drops past it and runs underneath, so no two lines cross.
+    for (usize i = line.size(); i-- > 0;) {
+      for (usize k = 1; k < line[i]->childCount(); ++k) this.placeLine(&line[i]->child(k), column + i32(i) + 1, row + 1);
+    }
+  }
+
+  // How a node's button is drawn: blue if it is selected; otherwise orange
+  // if it put a stone the current move lands on, whatever else it is; then
+  // red if its move lands on a stone, and lit if it is the current node.
+  agui::ButtonStyle* nodeStyle(const sgf::Node& node) const
+  {
+    const bool current = &node == this.litNode;
+    if (this.game->isSelected(node)) return current ? &this.theme.treeNodeSelectedCurrent : &this.theme.treeNodeSelected;
+    // The stones the current move lands on are orange even where their own
+    // moves land on a stone too: they are the ones to look at now.
+    if (std::find(this.underNodes.begin(), this.underNodes.end(), &node) != this.underNodes.end()) {
+      return &this.theme.treeNodeUnder;
+    }
+    if (this.game->isStoneOnStone(node)) return current ? &this.theme.treeNodeOnStoneCurrent : &this.theme.treeNodeOnStone;
+    return current ? &this.theme.treeNodeCurrent : &this.theme.treeNode;
+  }
+
+  // The node's button drawn as nodeStyle() says, if it has one.
+  void restyle(const sgf::Node* node)
+  {
+    if (!node) return;
+    const auto it = this.buttons.find(node);
+    if (it == this.buttons.end()) return;
+    agui::ButtonStyle* style = this.nodeStyle(*node);
+    if (it->second->style.getParent() == style) return;
+    it->second->style.setParent(style);
+    CentreIcon(*it->second);
+  }
+
+  // A node clicked: Shift or Ctrl selects up to it, a plain click goes there.
+  void clicked(sgf::Node& node)
+  {
+    // Let go of where it started, a drag isn't a click.
+    if (this.dragFrom) return;
+    // Shift: the moves from the current one to this, in place of what was
+    // selected; Ctrl: those from the selection to this, added to it. Neither
+    // goes anywhere. A plain click lets go of the selection and goes there.
+    if (input::IsKeyDown(KEY_LEFT_SHIFT) || input::IsKeyDown(KEY_RIGHT_SHIFT)) {
+      this.game->selectRange(node);
+    } else if (input::IsKeyDown(KEY_LEFT_CONTROL) || input::IsKeyDown(KEY_RIGHT_CONTROL)) {
+      this.game->extendSelection(node);
+    } else {
+      if (!this.game->selection().empty()) this.game->clearSelection();
+      this.game->goTo(node);
+    }
+  }
+
+  // A node's button dragged, and let go of: the icon follows the mouse, at
+  // `onScreen`; the drop, at `at` on the canvas, moves the node -- or the
+  // selection it is in -- onto the node it is dropped on.
+  void dragged(sgf::Node& node, agui::Point onScreen)
+  {
+    if (!this.dragIcon) {
+      this.dragFrom = &node;
+      const Stone color = Game::MoveColor(node);
+      this.dragIcon    = &make<agui::ImageWidget>(this.sprites.image(color == Stone::Black   ? Sprite::BlackStone
+                                                                    : color == Stone::White ? Sprite::WhiteStone
+                                                                                            : Sprite::TreeSetup));
+      this.dragIcon->scaleToKeepTheRatio = true;
+      this.dragIcon->opacity             = 0.6;
+      this.dragIcon->setIgnoredByInteraction(true);
+      Pin(*this.dragIcon, this.dragIcon->style, this.stonePx(), this.stonePx());
+      // Over everything, not on the canvas: that ends at the last node, and it
+      // would be cut off past it.
+      agui::Gui::instance->add(this.dragIcon);
+    }
+    this.dragIcon->setLocation(onScreen.x - this.stonePx() / 2, onScreen.y - this.stonePx() / 2);
+  }
+
+  void dropped(agui::Point at)
+  {
+    if (!this.dragFrom) return;
+    sgf::Node& from = *this.dragFrom;
+    agui::Gui::instance->remove(this.dragIcon);
+    this.dragIcon = nullptr;
+    this.dragFrom = nullptr;
+
+    sgf::Node* target = this.nodeAt(at);
+    if (!target || target == &from) return;
+    const Outcome outcome = this.game->isSelected(from) ? this.game->moveSelection(*target) : this.game->moveBranch(from, *target);
+    if (this.moved) this.moved(outcome);
+  }
+
+  // The node whose button is at `at` on the canvas, or null.
+  sgf::Node* nodeAt(agui::Point at) const
+  {
+    for (const auto& [node, button] : this.buttons) {
+      const agui::Point corner = button->getLocation();
+      if (at.x >= corner.x && at.x < corner.x + button->getWidth() && at.y >= corner.y && at.y < corner.y + button->getHeight()) {
+        return const_cast<sgf::Node*>(node);
+      }
+    }
+    return nullptr;
+  }
+
+  Theme&           theme;
+  const GoSprites& sprites;
+
+  agui::ScrollPane   pane;
+  agui::EmptyWidget* canvas = nullptr;
+
+  Game* game = nullptr;
+
+  std::Vector<Placed>                           placed;
+  std::Vector<i32>                              nextFree;  // the first free row, per column
+  std::HashMap<const sgf::Node*, agui::Button*> buttons;
+  // The nodes drawn with a comment's mark: drawn again when that changes.
+  std::HashSet<const sgf::Node*> commented;
+  // The node being dragged, and the icon that goes along with the mouse.
+  sgf::Node*         dragFrom = nullptr;
+  agui::ImageWidget* dragIcon = nullptr;
+  std::Function<void(const Outcome&)> moved;
+  const sgf::Node*                              litNode   = nullptr;  // the current node, drawn lit
+  std::Vector<const sgf::Node*>                 underNodes;           // drawn deep orange
+
+  u64 shownTree      = 0;
+  u64 shownRevision  = 0;
+  u64 shownSelection = 0;
+  bool     numbers       = true;
+};
+}  // namespace ui
+
+// Round the whole tree, so the first node isn't against the pane's edge.
+private constexpr i32 PAD = 4;
+// A node with its move number on it: big enough for three digits.
+private constexpr i32 NUMBERED_NODE_PX = 32;
+// The + and - on a branch leaving the selection: small enough to sit on the
+// line between two nodes.
+private constexpr i32 BRANCH_BUTTON_PX = 14;
+
+private void Pin(agui::Widget& widget, agui::Style& style, i32 w, i32 h)
+{
+  style.setMinimalWidth(w);
+  style.setMaximalWidth(w);
+  style.setMinimalHeight(h);
+  style.setMaximalHeight(h);
+  widget.setSize(w, h, agui::SetSizeInfo());
+}
+
+// Puts a node's stone, and its number, in the middle of its button. Children
+// sit inside the button's padding, which includes the border of whatever it
+// is drawn with -- and the current node's highlight has one where the others
+// have none -- so this has to be done again whenever the button's style
+// changes.
+private void CentreIcon(agui::Button& button)
+{
+  for (u32 i = 0; i < button.getChildCount(); ++i) {
+    agui::Widget& child = *button.getChildAt(i);
+    child.setLocation((button.getWidth() - child.getWidth()) / 2 - button.getLeftPadding(),
+                      (button.getHeight() - child.getHeight()) / 2 - button.getTopPadding());
+  }
+}

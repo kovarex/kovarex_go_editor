@@ -1,0 +1,427 @@
+namespace agui
+{
+  class TableStyle : public Style
+  {
+  public:
+    TableStyle(const TableStyle* parent = nullptr)
+      : TableStyle(nullptr, parent)
+    {}
+
+    TableStyle(Table* relatedWidget, const TableStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    TableStyle(TableStyle&&) noexcept = delete;
+    TableStyle& operator=(TableStyle&&) noexcept = delete;
+    const TableStyle* getParent() const { return static_cast<const TableStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.horizontalSpacing)
+        this.addStyleComment(result, "horizontal_spacing", this.horizontalSpacing->str(), this.propertyStatus(comparedWith, &TableStyle::horizontalSpacing));
+      if (this.verticalSpacing)
+        this.addStyleComment(result, "vertical_spacing", this.verticalSpacing->str(), this.propertyStatus(comparedWith, &TableStyle::verticalSpacing));
+      if (this.topCellPadding &&
+          this.leftCellPadding &&
+          this.bottomCellPadding &&
+          *this.topCellPadding == *this.leftCellPadding &&
+          *this.topCellPadding == *this.bottomCellPadding &&
+          *this.topCellPadding == *this.leftCellPadding)
+      {
+        if (this.getParent() || *this.topCellPadding != 0) // don't show the non-affecting sizes in parent
+          this.addStyleComment(result, "cell_padding",
+                               toStringAsStd(*this.topCellPadding),
+                               this.propertyStatus(comparedWith, &TableStyle::topCellPadding) ||
+                               this.propertyStatus(comparedWith, &TableStyle::rightCellPadding) ||
+                               this.propertyStatus(comparedWith, &TableStyle::bottomCellPadding) ||
+                               this.propertyStatus(comparedWith, &TableStyle::leftCellPadding));
+      }
+      else
+      {
+        if (this.topCellPadding)
+          this.addStyleComment(result, "top_cell_padding", toStringAsStd(*this.topCellPadding), this.propertyStatus(comparedWith, &TableStyle::topCellPadding));
+        if (this.rightCellPadding)
+          this.addStyleComment(result, "right_cell_padding", toStringAsStd(*this.rightCellPadding), this.propertyStatus(comparedWith, &TableStyle::rightCellPadding));
+        if (this.bottomCellPadding)
+          this.addStyleComment(result, "bottom_cell_padding", toStringAsStd(*this.bottomCellPadding), this.propertyStatus(comparedWith, &TableStyle::bottomCellPadding));
+        if (this.leftCellPadding)
+          this.addStyleComment(result, "left_cell_padding", toStringAsStd(*this.leftCellPadding), this.propertyStatus(comparedWith, &TableStyle::leftCellPadding));
+      }
+      if (this.columnAlignments)
+        this.addStyleComment(result, "column_alignments", this.columnAlignments->str(), this.propertyStatus(comparedWith, &TableStyle::columnAlignments));
+      if (this.columnWidths)
+        this.addStyleComment(result, "column_widths", this.columnWidths->str(), this.propertyStatus(comparedWith, &TableStyle::columnWidths));
+      if (this.hoveredRowColor)
+        this.addStyleComment(result, "hovered_row_color", this.hoveredRowColor->str(), this.propertyStatus(comparedWith, &TableStyle::hoveredRowColor));
+      if (this.selectedRowColor)
+        this.addStyleComment(result, "selected_row_color", this.selectedRowColor->str(), this.propertyStatus(comparedWith, &TableStyle::selectedRowColor));
+      if (this.columnGraphicalSet && this.parent)
+        this.addStyleComment(result, "column_graphical_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::columnGraphicalSet));
+      if (this.defaultRowGraphicalSet && this.parent)
+        this.addStyleComment(result, "default_row_graphical_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::defaultRowGraphicalSet));
+      if (this.evenRowGraphicalSet && this.parent)
+        this.addStyleComment(result, "even_row_graphical_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::evenRowGraphicalSet));
+      if (this.oddRowGraphicalSet && this.parent)
+        this.addStyleComment(result, "odd_row_graphcial_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::oddRowGraphicalSet));
+      if (this.hoveredGraphicalSet && this.parent)
+        this.addStyleComment(result, "hovered_graphcial_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::hoveredGraphicalSet));
+      if (this.clickedGraphicalSet && this.parent)
+        this.addStyleComment(result, "clicked_graphcial_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::clickedGraphicalSet));
+      if (this.selectedGraphicalSet && this.parent)
+        this.addStyleComment(result, "selected_graphcial_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::selectedGraphicalSet));
+      if (this.selectedHoveredGraphicalSet && this.parent)
+        this.addStyleComment(result, "selected_hovered_graphcial_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::selectedHoveredGraphicalSet));
+      if (this.selectedClickedGraphicalSet && this.parent)
+        this.addStyleComment(result, "selected_clicked_graphcial_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::selectedClickedGraphicalSet));
+      if (this.borderImageSet && this.parent)
+        this.addStyleComment(result, "border_image_set", "redefined", this.propertyStatus(comparedWith, &TableStyle::borderImageSet));
+      if (this.wideAsColumnCount && this.parent)
+        this.addStyleComment(result, "wide_as_column_count", toStringAsStd(*this.wideAsColumnCount), this.propertyStatus(comparedWith, &TableStyle::wideAsColumnCount));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.horizontalSpacing.reset();
+      this.verticalSpacing.reset();
+      this.topCellPadding.reset();
+      this.rightCellPadding.reset();
+      this.bottomCellPadding.reset();
+      this.leftCellPadding.reset();
+      this.applyRowGraphicalSetPerColumn.reset();
+      this.wideAsColumnCount.reset();
+      this.columnGraphicalSet.reset();
+      this.defaultRowGraphicalSet.reset();
+      this.evenRowGraphicalSet.reset();
+      this.oddRowGraphicalSet.reset();
+      this.hoveredGraphicalSet.reset();
+      this.clickedGraphicalSet.reset();
+      this.selectedGraphicalSet.reset();
+      this.selectedHoveredGraphicalSet.reset();
+      this.selectedClickedGraphicalSet.reset();
+      this.rules.reset();
+      this.backgroundGraphicalSet.reset();
+      this.columnAlignments.reset();
+      this.columnWidths.reset();
+      this.hoveredRowColor.reset();
+      this.selectedRowColor.reset();
+      this.verticalLineColor.reset();
+      this.horizontalLineColor.reset();
+      this.columnOrderingAscendingButtonStyle.reset();
+      this.columnOrderingDescendingButtonStyle.reset();
+      this.inactiveColumnOrderingAscendingButtonStyle.reset();
+      this.inactiveColumnOrderingDescendingButtonStyle.reset();
+      this.borderImageSet.reset();
+    }
+
+    /** Wraps the alignment vector so the getColumnAlignment/setColumnAlignment works properly
+     * for cases when the vector is not big enough. */
+    class AreaAlignments
+    {
+    public:
+      implicit AreaAlignments(const std::Vector<AreaAlign>& data) : data(data) {}
+      bool operator==(const AreaAlignments& other) const = default;
+
+      AreaAlign getItem(u32 columnIndex) const
+      {
+        if (this.data.size() <= columnIndex)
+          return agui::AreaAlign::LeftTop;
+        return this.data[columnIndex];
+      }
+
+      AreaAlignments copy() const { return this; }
+
+      AreaAlignments& setItem(u32 columnIndex, agui::AreaAlign value)
+      {
+        if (this.data.size() <= columnIndex)
+          this.data.resize(columnIndex + 1, agui::AreaAlign::LeftTop);
+        this.data[columnIndex] = value;
+        return this;
+      }
+
+      AreaAlignments& setItems(u32 startColumnIndex, u32 endColumnIndex, agui::AreaAlign value)
+      {
+        assert(startColumnIndex <= endColumnIndex);
+
+        if (this.data.size() <= endColumnIndex)
+          this.data.resize(endColumnIndex + 1, agui::AreaAlign::LeftTop);
+
+        for (u32 i = startColumnIndex; i < endColumnIndex; ++i)
+          this.data[i] = value;
+
+        return this;
+      }
+
+      std::String str() const
+      {
+        std::String result = "{";
+        for (const agui::AreaAlign& areaAlign : this.data)
+        {
+          if (&areaAlign != &*this.data.begin())
+            result << ", ";
+          result << std::StringView(areaAlignemntEnumToString(areaAlign));
+        }
+        result << "}";
+        return result;
+      }
+
+    private:
+      std::Vector<AreaAlign> data;
+    };
+
+    class Widths
+    {
+    public:
+      struct Item
+      {
+        bool empty() const { return this.minimalWidth == 0 && this.maximalWidth == 0; }
+
+        std::String str() const
+        {
+          std::String result = "[";
+          if (this.minimalWidth != 0 && this.maximalWidth == this.minimalWidth)
+            result << std::toString(this.minimalWidth);
+          else
+          {
+            if (this.minimalWidth != 0)
+            {
+              result << "minimal = ";
+              result << std::toString(this.minimalWidth);
+            }
+            if (this.maximalWidth != 0)
+            {
+              if (this.maximalWidth != 0)
+                result << " ";
+              result << "maximal = ";
+              result << std::toString(this.maximalWidth);
+            }
+          }
+          result << "]";
+          return result;
+        }
+
+        bool operator==(const Item& other) const = default;
+
+        i32 minimalWidth = 0, maximalWidth = 0;
+      };
+
+      Widths() = default;
+      implicit Widths(const std::Vector<Item>& data) : data(data) {}
+      bool operator==(const Widths& other) const = default;
+
+      Item getItem(u32 columnIndex) const
+      {
+        if (this.unifiedWidth)
+          return *this.unifiedWidth;
+        if (this.data.size() <= columnIndex)
+          return TableStyle::Widths::Item();
+        return this.data[columnIndex];
+      }
+
+      Widths copy() const { return this; }
+      void setUnifiedColumnWidth(Item item) { this.unifiedWidth = item; }
+
+      Widths& setItem(u32 columnIndex, Item item)
+      {
+         if (this.data.size() <= columnIndex)
+          this.data.resize(columnIndex + 1);
+         this.data[columnIndex] = item;
+         return this;
+      }
+
+      const std::Vector<Item>& getData() const { return this.data; }
+      void clear() { this.unifiedWidth.reset(); this.data.clear(); }
+
+      std::String str() const
+      {
+        if (this.unifiedWidth)
+          return this.unifiedWidth->str();
+
+        std::String result = "{";
+        for (const Item& item : this.data)
+        {
+          if (&item != &*this.data.begin())
+            result << ", ";
+          result << item.str();
+        }
+        result << "}";
+        return result;
+      }
+
+    private:
+      std::Optional<Item> unifiedWidth;
+      std::Vector<Item> data;
+    };
+
+    class Spacings final
+    {
+    public:
+      Spacings() = default;
+      Spacings(const Spacings&) = default;
+      Spacings(Spacings&&) = default;
+      Spacings(i32 uniformSpacing) : Spacings(std::makeOptional(uniformSpacing), std::Vector<i32>()) {}
+      Spacings(std::Vector<i32> variableSpacings) : Spacings(std::nullopt, std::move(variableSpacings)) {}
+      Spacings(std::Optional<i32> uniformSpacing, std::Vector<i32> variableSpacings) : uniformSpacing(uniformSpacing), variableSpacings(std::move(variableSpacings)) {}
+      Spacings& operator=(const Spacings&) = default;
+      Spacings& operator=(Spacings&&) = default;
+
+      bool operator==(const Spacings& other) const = default;
+
+      const std::Vector<i32>& getSpacings() const { return this.variableSpacings; }
+
+      i32 getSpacingAfter(u32 index) const
+      {
+        if (this.uniformSpacing)
+          return *this.uniformSpacing;
+        if (index < this.variableSpacings.size())
+          return this.variableSpacings[index];
+        return 0;
+      }
+
+      i32 sumSpacingsBetween(u32 indexFrom, u32 indexTo) const
+      {
+        if (indexFrom > indexTo)
+          std::swap(indexFrom, indexTo);
+        if (this.uniformSpacing)
+          return *this.uniformSpacing * (indexTo - indexFrom);
+
+        i32 sum = 0;
+        for (u32 i = indexFrom; i < indexTo && i < this.variableSpacings.size(); ++i)
+          sum += this.variableSpacings[i];
+        return sum;
+      }
+
+      void setUniformSpacing(i32 spacing) { this.uniformSpacing = spacing; this.variableSpacings.clear(); }
+      void clear() { this.uniformSpacing.reset(); this.variableSpacings.clear(); }
+
+      std::String str() const
+      {
+        if (this.uniformSpacing)
+          return toStringAsStd(*this.uniformSpacing);
+
+        std::String result = "{";
+        for (u32 i = 0; i < this.variableSpacings.size(); ++i)
+        {
+          if (i > 0)
+            result << ", ";
+          result << std::toString(this.variableSpacings[i]);
+        }
+        result << "}";
+        return result;
+      }
+
+      std::Optional<i32> uniformSpacing;
+    private:
+      std::Vector<i32> variableSpacings;
+    };
+
+    const Spacings& getHorizontalSpacing() const { return *this.getProperty(&TableStyle::horizontalSpacing); }
+    void setHorizontalSpacing(const Spacings& horizontalSpacings) { this.setProperty(&TableStyle::horizontalSpacing, horizontalSpacings); }
+    void setHorizontalSpacing(i32 spacing) { this.setProperty(&TableStyle::horizontalSpacing, Spacings(spacing)); }
+    const Spacings& getVerticalSpacing() const { return *this.getProperty(&TableStyle::verticalSpacing); }
+    void setVerticalSpacing(const Spacings& verticalSpacings) { this.setProperty(&TableStyle::verticalSpacing, verticalSpacings); }
+    void setVerticalSpacing(i32 spacing) { this.setProperty(&TableStyle::verticalSpacing, Spacings(spacing)); }
+    i16 getTopCellPadding() const { return this.getProperty(&TableStyle::topCellPadding); }
+    void setTopCellPadding(i16 topCellPadding) { this.setProperty(&TableStyle::topCellPadding, topCellPadding); }
+    i16 getRightCellPadding() const { return this.getProperty(&TableStyle::rightCellPadding); }
+    void setRightCellPadding(i16 rightCellPadding) { this.setProperty(&TableStyle::rightCellPadding, rightCellPadding); }
+    i16 getBottomCellPadding() const { return this.getProperty(&TableStyle::bottomCellPadding); }
+    void setBottomCellPadding(i16 bottomCellPadding) { this.setProperty(&TableStyle::bottomCellPadding, bottomCellPadding); }
+    i16 getLeftCellPadding() const { return this.getProperty(&TableStyle::leftCellPadding); }
+    void setLeftCellPadding(i16 leftCellPadding) { this.setProperty(&TableStyle::leftCellPadding, leftCellPadding); }
+
+    void setCellPadding(i16 cellPadding)
+    {
+      this.setTopCellPadding(cellPadding);
+      this.setRightCellPadding(cellPadding);
+      this.setBottomCellPadding(cellPadding);
+      this.setLeftCellPadding(cellPadding);
+    }
+
+    bool getApplyRowGraphicalSetPerColumn() const { return this.getProperty(&TableStyle::applyRowGraphicalSetPerColumn); }
+    void setApplyRowGraphicalSetPerColumn(bool value) { this.setProperty(&TableStyle::applyRowGraphicalSetPerColumn, value); }
+    bool getWideAsColumnCount() const { return this.getProperty(&TableStyle::wideAsColumnCount); }
+    void setWideAsColumnCount(bool value) { this.setProperty(&TableStyle::wideAsColumnCount, value); }
+    const ElementImageSet* getColumnGraphicalSet() const { return this.getPropertyOptional(&TableStyle::columnGraphicalSet); }
+    void setColumnGraphicalSet(const ElementImageSet& columnGraphicalSet) { this.setProperty(&TableStyle::columnGraphicalSet, columnGraphicalSet); }
+    const ElementImageSet* getDefaultRowGraphicalSet() const { return this.getPropertyOptional(&TableStyle::defaultRowGraphicalSet); }
+    void setDefaultRowGraphicalSet(const ElementImageSet& value) { this.setProperty(&TableStyle::defaultRowGraphicalSet, value); }
+    const ElementImageSet* getEvenRowGraphicalSet() const { return this.getPropertyOptional(&TableStyle::evenRowGraphicalSet); }
+    void setEvenRowGraphicalSet(const ElementImageSet& value) { this.setProperty(&TableStyle::evenRowGraphicalSet, value); }
+    const ElementImageSet* getOddRowGraphicalSet() const { return this.getPropertyOptional(&TableStyle::oddRowGraphicalSet); }
+    void setOddRowGraphicalSet(const ElementImageSet& value) { this.setProperty(&TableStyle::oddRowGraphicalSet, value); }
+    const ElementImageSet* getHoveredGraphicalSet() const { return this.getPropertyOptional(&TableStyle::hoveredGraphicalSet); }
+    void setHoveredGraphicalSet(const ElementImageSet& value) { this.setProperty(&TableStyle::hoveredGraphicalSet, value); }
+    const ElementImageSet* getClickedGraphicalSet() const { return this.getPropertyOptional(&TableStyle::clickedGraphicalSet); }
+    void setClickedGraphicalSet(const ElementImageSet& value) { this.setProperty(&TableStyle::clickedGraphicalSet, value); }
+    const ElementImageSet* getSelectedGraphicalSet() const { return this.getPropertyOptional(&TableStyle::selectedGraphicalSet); }
+    void setSelectedGraphicalSet(const ElementImageSet& value) { this.setProperty(&TableStyle::selectedGraphicalSet, value); }
+    const ElementImageSet* getSelectedHoveredGraphicalSet() const { return this.getPropertyOptional(&TableStyle::selectedHoveredGraphicalSet); }
+    void setSelectedHoveredGraphicalSet(const ElementImageSet& selectedHoveredGraphicalSet) { this.selectedHoveredGraphicalSet.reset(new ElementImageSet(selectedHoveredGraphicalSet)); }
+    const ElementImageSet* getSelectedClickedGraphicalSet() const { return this.getPropertyOptional(&TableStyle::selectedClickedGraphicalSet); }
+    void setSelectedClickedGraphicalSet(const ElementImageSet& selectedClickedGraphicalSet) { this.selectedClickedGraphicalSet.reset(new ElementImageSet(selectedClickedGraphicalSet)); }
+    const ElementImageSet* getRules() const { return this.getPropertyOptional(&TableStyle::rules); }
+    void setRules(const ElementImageSet& rules) { this.setProperty(&TableStyle::rules, rules); }
+    const ElementImageSet* getBackgroundGraphicalSet() const { return this.getPropertyOptional(&TableStyle::backgroundGraphicalSet); }
+    void setBackgroundGraphicalSet(const ElementImageSet& backgroundGraphicalSet) { this.setProperty(&TableStyle::backgroundGraphicalSet, backgroundGraphicalSet); }
+    const AreaAlignments* getColumnAlignments() const { return this.getProperty(&TableStyle::columnAlignments); }
+    void setColumnAlignments(const AreaAlignments& columnAlignments) { this.setProperty(&TableStyle::columnAlignments, columnAlignments); }
+    const Widths* getColumnWidths() const { return this.getProperty(&TableStyle::columnWidths); }
+    void setColumnWidths(const Widths& columnWidths) { this.setProperty(&TableStyle::columnWidths, columnWidths); }
+    const Color& getHoveredRowColor() const { return *this.getProperty(&TableStyle::hoveredRowColor); }
+    void setHoveredRowColor(Color hoveredRowColor) { this.hoveredRowColor.reset(new Color(hoveredRowColor)); }
+    const Color& getSelectedRowColor() const { return *this.getProperty(&TableStyle::selectedRowColor); }
+    void setSelectedRowColor(Color selectedRowColor) { this.selectedRowColor.reset(new Color(selectedRowColor));}
+    const Color& getVerticalLineColor() const { return *this.getProperty(&TableStyle::verticalLineColor); }
+    void setVerticalLineColor(Color color) { this.verticalLineColor.reset(new Color(color)); }
+    const Color& getHorizontalLineColor() const { return *this.getProperty(&TableStyle::horizontalLineColor); }
+    void setHorizontalLineColor(Color color) { this.horizontalLineColor.reset(new Color(color)); }
+    const ButtonStyle* getColumnOrderingAscendingButtonStyle() const { return this.getProperty(&TableStyle::columnOrderingAscendingButtonStyle); }
+    ButtonStyle* initColumnOrderingAscendingButtonStyle() { return this.initProperty(&TableStyle::columnOrderingAscendingButtonStyle); }
+    const ButtonStyle* getColumnOrderingDescendingButtonStyle() const { return this.getProperty(&TableStyle::columnOrderingDescendingButtonStyle); }
+    ButtonStyle* initColumnOrderingDescendingButtonStyle() { return this.initProperty(&TableStyle::columnOrderingDescendingButtonStyle); }
+    const ButtonStyle* getInactiveColumnOrderingAscendingButtonStyle() const { return this.getProperty(&TableStyle::inactiveColumnOrderingAscendingButtonStyle); }
+    ButtonStyle* initInactiveColumnOrderingAscendingButtonStyle() { return this.initProperty(&TableStyle::inactiveColumnOrderingAscendingButtonStyle); }
+    const ButtonStyle* getInactiveColumnOrderingDescendingButtonStyle() const { return this.getProperty(&TableStyle::inactiveColumnOrderingDescendingButtonStyle); }
+    ButtonStyle* initInactiveColumnOrderingDescendingButtonStyle() { return this.initProperty(&TableStyle::inactiveColumnOrderingDescendingButtonStyle); }
+    const BorderImageSet* getBorder() const { return this.getProperty(&TableStyle::borderImageSet); }
+    void setBorder(const BorderImageSet& borderImageSet) { this.borderImageSet.reset(new BorderImageSet(borderImageSet)); }
+    bool usesBorder() const { return this.getBorder()->isSet; }
+
+  private:
+    std::UniquePtr<Spacings> horizontalSpacing;
+    std::UniquePtr<Spacings> verticalSpacing;
+    std::Optional<i16> topCellPadding;
+    std::Optional<i16> rightCellPadding;
+    std::Optional<i16> bottomCellPadding;
+    std::Optional<i16> leftCellPadding;
+    std::Optional<bool> applyRowGraphicalSetPerColumn;
+    std::Optional<bool> wideAsColumnCount;
+    std::UniquePtr<ElementImageSet> columnGraphicalSet; // we either have column graphical sets or row sets
+    std::UniquePtr<ElementImageSet> defaultRowGraphicalSet;
+    std::UniquePtr<ElementImageSet> evenRowGraphicalSet;
+    std::UniquePtr<ElementImageSet> oddRowGraphicalSet;
+    std::UniquePtr<ElementImageSet> hoveredGraphicalSet;
+    std::UniquePtr<ElementImageSet> clickedGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedHoveredGraphicalSet;
+    std::UniquePtr<ElementImageSet> selectedClickedGraphicalSet;
+    std::UniquePtr<ElementImageSet> rules;
+    std::UniquePtr<ElementImageSet> backgroundGraphicalSet;
+    std::UniquePtr<AreaAlignments> columnAlignments;
+    std::UniquePtr<Widths> columnWidths;
+    std::UniquePtr<Color> hoveredRowColor;
+    std::UniquePtr<Color> selectedRowColor;
+    std::UniquePtr<Color> verticalLineColor;
+    std::UniquePtr<Color> horizontalLineColor;
+    std::UniquePtr<ButtonStyle> columnOrderingAscendingButtonStyle;
+    std::UniquePtr<ButtonStyle> columnOrderingDescendingButtonStyle;
+    std::UniquePtr<ButtonStyle> inactiveColumnOrderingAscendingButtonStyle;
+    std::UniquePtr<ButtonStyle> inactiveColumnOrderingDescendingButtonStyle;
+    std::UniquePtr<BorderImageSet> borderImageSet;
+  };
+}

@@ -1,0 +1,36 @@
+namespace agui
+{
+  class ScrollBarStyle : public Style
+  {
+  private:
+  public:
+    ScrollBarStyle(const ScrollBarStyle* parent = nullptr)
+      : ScrollBarStyle(nullptr, parent)
+    {}
+
+    ScrollBarStyle(Widget* relatedWidget, const ScrollBarStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const ScrollBarStyle* getParent() const { return static_cast<const ScrollBarStyle*>(this.parent); }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.thumbButtonStyle.reset();
+      this.backgroundGraphicalSet.reset();
+    }
+
+    const ButtonStyle* getThumbButtonStyle() const { return this.getProperty(&ScrollBarStyle::thumbButtonStyle); }
+    ButtonStyle* initThumbButtonStyle() { return this.initProperty(&ScrollBarStyle::thumbButtonStyle); }
+    const ElementImageSet* getBackgroundGraphicalSet() const { return this.getProperty(&ScrollBarStyle::backgroundGraphicalSet); }
+    void setBackgroundGraphicalSet(const ElementImageSet* backgroundGraphicalSet) { this.backgroundGraphicalSet.reset(new ElementImageSet(*backgroundGraphicalSet)); }
+
+  private:
+    std::UniquePtr<ButtonStyle> thumbButtonStyle;
+    std::UniquePtr<ElementImageSet> backgroundGraphicalSet;
+  };
+}

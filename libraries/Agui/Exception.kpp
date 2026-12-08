@@ -1,0 +1,4 @@
+namespace agui
+{
+  using Exception = std::RuntimeError;
+}

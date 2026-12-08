@@ -1,0 +1,86 @@
+namespace agui
+{
+  class FrameStyle : public Style
+  {
+  public:
+    FrameStyle(const FrameStyle* parent = nullptr)
+      : FrameStyle(nullptr, parent)
+    {}
+
+    FrameStyle(Frame* relatedWidget, const FrameStyle* parent = nullptr)
+      : Style(relatedWidget, parent, false)
+    {
+      if (this.relatedWidget)
+        this.relatedWidget->applySizeRestrictionsInternal(this);
+    }
+
+    const FrameStyle* getParent() const { return static_cast<const FrameStyle*>(this.parent); }
+
+    virtual void addChangedValues(VerticalFlow& result, const Style* comparedWith) const override
+    {
+      super::addChangedValues(result, comparedWith);
+      if (this.useHeaderFiller)
+        this.addStyleComment(result, "use_header_filler", StringUtil::boolToString(*this.useHeaderFiller), this.propertyStatus(comparedWith, &FrameStyle::useHeaderFiller));
+      if (this.graphicalSet && this.parent)
+        this.addStyleComment(result, "graphical_set", "redefined", this.propertyStatus(comparedWith, &FrameStyle::graphicalSet));
+      if (this.headerBackground && this.parent)
+        this.addStyleComment(result, "header_background", "redefined", this.propertyStatus(comparedWith, &FrameStyle::headerBackground));
+      if (this.borderImageSet && this.parent)
+        this.addStyleComment(result, "border_image_set", "redefined", this.propertyStatus(comparedWith, &FrameStyle::borderImageSet));
+    }
+
+    virtual void clear() override
+    {
+      super::clear();
+      this.graphicalSet.reset();
+      this.useHeaderFiller.reset();
+      this.dragByTitle.reset();
+      this.headerBackground.reset();
+      this.backgroundGraphicalSet.reset();
+      this.verticalFlowStyle.reset();
+      this.horizontalFlowStyle.reset();
+      this.headerFlowStyle.reset();
+      this.headerFillerStyle.reset();
+      this.titleStyle.reset();
+      this.borderImageSet.reset();
+    }
+
+    const ElementImageSet* getGraphicalSet() const { return this.getProperty(&FrameStyle::graphicalSet); }
+    void setGraphicalSet(const ElementImageSet* graphicalSet) { this.graphicalSet.reset(new ElementImageSet(*graphicalSet)); }
+    bool getUseHeaderFiller() const { return this.getProperty(&FrameStyle::useHeaderFiller); }
+    void setUseHeaderFiller(bool useHeaderFiller) { this.useHeaderFiller = useHeaderFiller; }
+    const ElementImageSet* getHeaderBackground() const { return this.getPropertyOptional(&FrameStyle::headerBackground); }
+    void setHeaderBackground(const ElementImageSet* headerBackground) { this.headerBackground.reset(new ElementImageSet(*headerBackground)); }
+    const ElementImageSet* getBackgroundGraphicalSet() const { return this.getPropertyOptional(&FrameStyle::backgroundGraphicalSet); }
+    void setBackgroundGraphicalSet(const ElementImageSet* backgroundGraphicalSet) { this.backgroundGraphicalSet.reset(new ElementImageSet(*backgroundGraphicalSet)); }
+    const VerticalFlowStyle* getVerticalFlowStyle() const { return this.getProperty(&FrameStyle::verticalFlowStyle); }
+    VerticalFlowStyle* initVerticalFlowStyle() { return this.initProperty(&FrameStyle::verticalFlowStyle); }
+    const HorizontalFlowStyle* getHorizontalFlowStyle() const { return this.getProperty(&FrameStyle::horizontalFlowStyle); }
+    HorizontalFlowStyle* initHorizontalFlowStyle() { return this.initProperty(&FrameStyle::horizontalFlowStyle); }
+    const HorizontalFlowStyle* getHeaderFlowStyle() const { return this.getProperty(&FrameStyle::headerFlowStyle); }
+    HorizontalFlowStyle* initHeaderFlowStyle() { return this.initProperty(&FrameStyle::headerFlowStyle); }
+    const EmptyWidgetStyle* getHeaderFillerStyle() const { return this.getProperty(&FrameStyle::headerFillerStyle); }
+    EmptyWidgetStyle* initHeaderFillerStyle() { return this.initProperty(&FrameStyle::headerFillerStyle); }
+    const LabelStyle* getTitleStyle() const { return this.getProperty(&FrameStyle::titleStyle); }
+    LabelStyle* initTitleStyle() { return this.initProperty(&FrameStyle::titleStyle); }
+    bool usesBorder() const { return this.getBorder()->isSet; }
+    const BorderImageSet* getBorder() const { return this.getProperty(&FrameStyle::borderImageSet); }
+    void setBorder(const BorderImageSet& borderImageSet) { this.borderImageSet.reset(new BorderImageSet(borderImageSet)); }
+    bool getDragByTitle() const { return this.getProperty(&FrameStyle::dragByTitle); }
+    void setDragByTitle(bool value) { this.dragByTitle = value; }
+
+  private:
+    std::UniquePtr<ElementImageSet> graphicalSet;
+    std::Optional<bool> useHeaderFiller;
+    std::Optional<bool> dragByTitle;
+    std::UniquePtr<ElementImageSet> headerBackground;
+    std::UniquePtr<ElementImageSet> backgroundGraphicalSet;
+
+    std::UniquePtr<VerticalFlowStyle> verticalFlowStyle;
+    std::UniquePtr<HorizontalFlowStyle> horizontalFlowStyle;
+    std::UniquePtr<HorizontalFlowStyle> headerFlowStyle;
+    std::UniquePtr<EmptyWidgetStyle> headerFillerStyle;
+    std::UniquePtr<LabelStyle> titleStyle;
+    std::UniquePtr<BorderImageSet> borderImageSet;
+  };
+}

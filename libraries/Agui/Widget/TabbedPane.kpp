@@ -1,0 +1,561 @@
+namespace agui
+{
+  /** Container to hold Tabs. */
+  class TabbedPane final : public Widget
+  {
+  public:
+    implicit TabbedPane(const TabbedPaneStyle* parentStyle = &TabbedPane::defaultStyle)
+      : style(&this, parentStyle ? parentStyle : &TabbedPane::defaultStyle)
+      , tabContainer(u32(20 /* the default amount of slots per row*/), this.style.getTabContainerStyle())
+      , contentFrame(GuiDirection::Horizontal, parentStyle ? parentStyle->getContentFrame() : TabbedPane::defaultStyle.getContentFrame())
+      , selectedTab(this.tabs.end())
+    {
+      this.addPrivateChild(&this.tabContainer);
+      this.addPrivateChild(&this.contentFrame);
+    }
+
+    virtual ~TabbedPane(void) { this.clearTabs(); }
+
+    virtual void reapplySubStyles() override
+    {
+      this.tabContainer.style.setParent(this.style.getTabContainerStyle());
+      this.contentFrame.style.setParent(this.style.getContentFrame());
+    }
+
+    virtual void flagAllChildrenForDestruction() override
+    {
+      super::flagAllChildrenForDestruction();
+      for (usize i = 0; i < this.tabs.size(); ++i)
+      {
+        this.tabs[i].tab->flagForDestruction();
+        this.tabs[i].tab->flagAllChildrenForDestruction();
+
+        this.tabs[i].content->flagForDestruction();
+        this.tabs[i].content->flagAllChildrenForDestruction();
+      }
+    } // Flags, in addition, all Tabs and their associated Widget.
+
+    virtual void focusGained(TabbedIn tabbedIn) override
+    {
+      super::focusGained(tabbedIn);
+      if (this.getSelectedTab() != nullptr)
+        this.getSelectedTab()->focus();
+    }
+
+    virtual bool keyDown(const KeyEvent& keyEvent) override
+    {
+      if (keyEvent.getExtendedKey() == EXT_KEY_LEFT)
+      {
+        if (this.getSelectedIndex() > 0)
+          this.setSelectedTab(this.getSelectedIndex() - 1);
+        return true;
+      }
+      if (keyEvent.getExtendedKey() == EXT_KEY_RIGHT)
+      {
+        this.setSelectedTab(this.getSelectedIndex() + 1);
+        return true;
+      }
+      return false;
+    } // Selects the next Tab and gives it focus.
+
+    virtual void setSize(i32 width, i32 height, SetSizeInfo setSizeInfo = SetSizeInfo()) override
+    {
+      super::setSize(width, height, setSizeInfo);
+      i32 biggestWidth = 0;
+      if (this.tabContainer.isVisible())
+        this.contentFrame.setSize(this.getContentWidth(), this.getContentHeight() - this.tabContainer.getHeight(), setSizeInfo);
+      else
+        this.contentFrame.setSize(this.getContentWidth(), this.getContentHeight(), setSizeInfo);
+      for (auto& tab : this.tabs)
+      {
+        if (tab.content->getSize().height > this.contentFrame.getContentHeight() &&
+            tab.content->isVerticallySquashable())
+          tab.content->setSizeForce(tab.content->getWidth(), this.contentFrame.getContentHeight() - tab.content->getVerticalMargins(), SetSizeInfo(Change::Nothing, Change::Squashing));
+
+        if (tab.content->getSize().width > this.contentFrame.getContentWidth())
+        {
+          i32 squashableWidth = tab.content->maximumHorizontalSquashSize();
+          if (squashableWidth > 0)
+          {
+            i32 toSquash = std::min(squashableWidth, tab.content->getSize().width - this.contentFrame.getContentWidth());
+            tab.content->setSizeForce(tab.content->getWidth() - toSquash, this.contentFrame.getContentHeight(), SetSizeInfo(Change::Squashing, Change::Nothing));
+          }
+        }
+        biggestWidth = std::max(biggestWidth, tab.content->getWidth() + tab.content->getHorizontalMargins());
+      }
+      if (biggestWidth > width - this.contentFrame.getHorizontalPaddings())
+        this.setSize(biggestWidth + this.contentFrame.getHorizontalPaddings(), height);
+    } // Adjusts the size of the TabbedPane, done automatically when it resizes.
+
+    void addTab(Tab& tab, Widget& content) { this.addTab(&tab, &content); }
+
+    /** Adds a Tab and its associated content Widget.
+     * @param inFrontOf, the tab will be inserted in front of this one, or at the end when it is nullptr */
+    void addTab(Tab* tab, Widget* content, Tab* inFrontOf = nullptr)
+    {
+      if (!tab || !content)
+        return;
+
+      tab->setTabPane(&this);
+      Tab* oldSelectedTab = this.getSelectedTab();
+      {
+        auto iterator = this.tabs.end();
+        if (inFrontOf != nullptr)
+          iterator = std::findIf(this.tabs.begin(), this.tabs.end(),
+                                 [inFrontOf](const TabEntry& item) { return item.tab == inFrontOf; });
+        this.tabs.insert(iterator, TabEntry(tab, content));
+        this.selectedTab = this.tabs.end();
+      }
+      this.tabContainer.add(tab);
+      if (inFrontOf != nullptr)
+        this.tabContainer.moveWidgetBefore(tab, inFrontOf);
+      if (this.tabs.size() == 1 && oldSelectedTab == nullptr)
+        this.setSelectedTab(tab);
+      else
+        this.setSelectedTab(oldSelectedTab);
+      this.triggerResize();
+    }
+
+    void addTab(const std::String& string, Widget* content, Tab* inFrontOf = nullptr)
+    {
+      this.addTab(&agui::tab(string), content, inFrontOf);
+    }
+
+    void removeTab(Tab* tab)
+    {
+      i32 index = this.getIndex(tab);
+
+      if (index != -1)
+        this.removeTab(index);
+    } // Removes a Tab and its associated content Widget.
+
+    void removeTab(i32 index)
+    {
+      if (index < 0 || index >= (i32)this.tabs.size())
+        return;
+
+      i32 newSelectedIndex = this.getSelectedIndex();
+      if (index <= newSelectedIndex)
+        newSelectedIndex--;
+      Tab* tab = *this.tabs[index].tab;
+      if (tab)
+      {
+        tab->setTabPane(nullptr);
+        this.tabContainer.remove(tab);
+      }
+      if (Widget* tabContents = *this.tabs[index].content)
+      {
+        // We need to call both here to cover all cases:
+        //   No auto-destruct + no parent
+        //   No auto-destruct + parent
+        //   Auto-destruct + no parent
+        //   Auto-destruct + parent
+        tabContents->removeFromParent();
+        tabContents->destroyIfautoDestructWhenRemovedFromParent();
+      }
+      this.tabs.erase(this.tabs.begin() + index);
+      this.selectedTab = this.tabs.end();
+      this.setSelectedTab(newSelectedIndex);
+    } // Removes a Tab and its associated content Widget by index.
+
+    i32 getIndex(Tab* tab) const
+    {
+      for (u32 i = 0; i < this.tabs.size(); ++i)
+        if (this.tabs[i].tab == tab)
+          return i;
+      return -1;
+    } // @return The index of the parameter tab, -1 if not found.
+
+    i32 getSelectedIndex() const
+    {
+      return this.getIndex(this.getSelectedTab());
+    } // @return The index of the selected tab, -1 if not found.
+
+    void setSelectedTab(Tab* tab)
+    {
+      if (tab == nullptr)
+      {
+        this.setSelectedTab(-1);
+        return;
+      }
+
+      if (this.getSelectedTab() == tab)
+        return;
+
+      i32 foundIndex = this.getIndex(tab);
+      if (foundIndex != -1)
+        this.setSelectedTab(foundIndex);
+    } // Sets the selected Tab to the parameter one and shows its content.
+
+    void setSelectedTab(i32 index)
+    {
+      // set to no selected tab
+      if (index == -1)
+      {
+        if (Tab* selectedTab = this.getSelectedTab())
+        {
+          selectedTab->lostSelection();
+          if (Widget* tabContents = this.getSelectedTabContents())
+            this.contentFrame.remove(tabContents, KeepWidgetAlive::True);
+        }
+        this.selectedTab = this.tabs.end();
+        return;
+      }
+      // set to desired tab
+      else if (index < (i32)this.tabs.size())
+      {
+        // no need to select the same thing
+        if (this.tabs[index].tab == this.getSelectedTab())
+          return;
+
+        if (Tab* tab = this.getSelectedTab())
+          tab->lostSelection();
+        Widget* oldSelectedContent = this.getSelectedTabContents();
+
+        this.selectedTab = this.tabs.begin() + index;
+        if (Tab* tab = this.getSelectedTab())
+          tab->gainedSelection();
+
+        if (Widget* selectedTabContents = this.getSelectedTabContents())
+        {
+          this.contentFrame.add(selectedTabContents);
+          if (this.getFocusedWidget() == nullptr) // Don't steal focus from other widgets just because a tab was added to some tabbed pane
+            selectedTabContents->focus();
+        }
+
+        if (oldSelectedContent)
+          this.contentFrame.remove(oldSelectedContent, KeepWidgetAlive::True);
+      }
+    } // Sets the selected Tab to the parameter index one and shows its content.
+
+    void editSelectedTab(Tab* tab)
+    {
+      this.setSelectedTab(tab);
+      for (Listener& listener : EventDispatchHelper(&this, this.actionListeners, Listener::Type::SelectedTabChanged))
+        listener.onSelectedTabChange();
+    } // sets selected tab as it was triggered by user, it fires the selectedTabChanged
+
+    void editSelectedTab(i32 index)
+    {
+      this.setSelectedTab(index);
+      for (Listener& listener : EventDispatchHelper(&this, this.actionListeners, Listener::Type::SelectedTabChanged))
+        listener.onSelectedTabChange();
+    } // sets selected tab as it was triggered by user, it fires the selectedTabChanged
+
+    Tab* getSelectedTab() const
+    {
+      if (this.selectedTab == this.tabs.end())
+        return nullptr;
+      return *this.selectedTab->tab;
+    } // @return The selected Tab or nullptr if none are selected.
+
+    Tab* getTab(i32 index)
+    {
+      if (index < 0 || index >= i32(this.tabs.size()))
+        return nullptr;
+      return *this.tabs[index].tab;
+    }
+
+    bool isTabFirst(const Tab* tab) const
+    {
+      if (this.tabs.empty())
+        return false;
+      return this.tabs.front().tab == tab;
+    }
+
+    bool isTabLast(const Tab* tab) const
+    {
+      if (this.tabs.empty())
+        return false;
+      return this.tabs.back().tab == tab;
+    }
+
+    Widget* getSelectedTabContents() const
+    {
+      if (this.selectedTab == this.tabs.end())
+        return nullptr;
+      return *this.selectedTab->content;
+    } // @return The selected Tab contents or nullptr if none are selected.
+
+    virtual bool mouseDown(const MouseEvent& mouseEvent) override
+    {
+      super::mouseDown(mouseEvent);
+      return this.tabContainer.mouseDown(mouseEvent);
+    }
+
+    virtual bool mouseUp(const MouseEvent& mouseEvent) override
+    {
+      super::mouseUp(mouseEvent);
+      return this.tabContainer.mouseUp(mouseEvent);
+    }
+
+    virtual bool mouseDrag(const MouseEvent& mouseEvent) override
+    {
+      super::mouseDrag(mouseEvent);
+      return this.tabContainer.mouseDrag(mouseEvent);
+    }
+
+    virtual void resizeToContentsRecursive() override
+    {
+      for (i32 i = 0; i < (i32)this.tabs.size(); ++i)
+      {
+        this.tabs[i].content->resizeToContentsRecursive();
+        this.tabs[i].tab->resizeToContents();
+      }
+      this.tabContainer.resizeToContentsRecursive();
+      this.resizeToContents();
+    }
+
+    virtual void resizeToContents() override
+    {
+      this.tabContainer.resizeToContents();
+      this.adjustWidgetContainer();
+      if (this.tabContainer.isVisible())
+      {
+        this.setContentSize(std::max(this.getWidestContentTab() + this.contentFrame.getHorizontalPaddings(), this.tabContainer.getWidth()),
+                                     this.getHighestContentTab() + this.contentFrame.getVerticalPaddings() + this.tabContainer.getHeight());
+        if (this.tabContainer.style.isHorizontallyStretchable() == agui::StretchRule::On ||
+            this.tabContainer.style.isHorizontallyStretchable() == agui::StretchRule::StretchAndExpand)
+          this.tabContainer.setSize(std::max(this.tabContainer.getWidth(), this.getContentWidth()), this.tabContainer.getHeight());
+      }
+      else
+        this.setContentSize(this.getWidestContentTab() + this.contentFrame.getHorizontalPaddings(),
+                            this.getHighestContentTab() + this.contentFrame.getVerticalPaddings());
+    }
+
+    virtual void displaySizeChanged() override
+    {
+      super::displaySizeChanged();
+
+      const Tab* selectedTab = this.getSelectedTab();
+      for (auto& item : this.tabs)
+        // Selected tab will get touched through the private children sweep
+        if (item.tab != selectedTab)
+          // item.first (the tab) will get touched through the private children sweep as well
+          item.content->displaySizeChangedRecursive();
+    }
+
+    virtual void postDisplaySizeChanged() override
+    {
+      super::postDisplaySizeChanged();
+
+      const agui::Tab* selectedTab = this.getSelectedTab();
+      for (auto& item : this.tabs)
+        // Selected tab will get touched through the private children sweep
+        if (item.tab != selectedTab)
+          // item.first (the tab) will get touched through the private children sweep as well
+          item.content->postDisplaySizeChanged();
+    }
+
+    virtual i32 maximumVerticalSquashSize() const override
+    {
+      if (this.style.isVerticallySquashable() == StretchRule::Off)
+        return 0;
+      i32 maxHeight = 0;
+      for (auto& item : this.tabs)
+        if (!this.resizeToCurrentTabContents || item.tab == this.getSelectedTab())
+          maxHeight = std::max(maxHeight, item.content->getHeight() - item.content->maximumVerticalSquashSize());
+      return std::max(0, this.getContentHeight() - (this.tabContainer.getHeight() + maxHeight));
+    }
+
+    virtual i32 maximumHorizontalSquashSize() const override
+    {
+      if (this.style.isHorizontallySquashable() == StretchRule::Off)
+        return 0;
+      i32 maxWidth = 0;
+      for (auto& item : this.tabs)
+        if (!this.resizeToCurrentTabContents || item.tab == this.getSelectedTab())
+          maxWidth = std::max(maxWidth, item.content->getWidth() + item.content->getHorizontalMargins() - item.content->maximumHorizontalSquashSize());
+      return std::max(0, std::min(this.getContentWidth() - maxWidth - this.contentFrame.getHorizontalPaddings(), this.getContentWidth() - this.tabContainer.getWidth() - this.tabContainer.maximumHorizontalSquashSize()));
+    }
+
+    i32 getWidestContentTab()
+    {
+      i32 widestWidget = 0;
+      for (auto& item : this.tabs)
+        if (!this.resizeToCurrentTabContents || item.tab == this.getSelectedTab())
+          widestWidget = std::max(widestWidget, item.content->getWidth() + item.content->getHorizontalMargins());
+      return widestWidget;
+    }
+
+    i32 getHighestContentTab()
+    {
+      i32 highestWidget = 0;
+      for (auto& item : this.tabs)
+        if (!this.resizeToCurrentTabContents || item.tab == this.getSelectedTab())
+          highestWidget = std::max(highestWidget, item.content->getHeight() + item.content->getVerticalMargins());
+      return highestWidget;
+    }
+
+    bool hasTabs() const { return !this.tabs.empty(); }
+    i32 getTabCount() const { return i32(this.tabs.size()); }
+
+    virtual void clear() override
+    {
+      this.clearTabs();
+      super::clear();
+    }
+
+    void clearTabs()
+    {
+      while (!this.tabs.empty())
+        this.removeTab(i32(this.tabs.size() - 1));
+    }
+
+    virtual Style* getStyle() override { return &this.style; }
+
+    void setResizeToCurrentTabContents(bool value)
+    {
+      this.resizeToCurrentTabContents = value;
+      this.triggerResize();
+    }
+
+    virtual bool genericSearch(const LowercaseString& filter) override
+    {
+      // This calls for future extension of this logic, to highlight tabs that contain something matching the search.
+      // It is not needed for anything yet.
+      for (auto& item : this.tabs)
+        item.content->genericSearch(filter);
+      return true;
+    }
+
+    void onSelectedTabChange(GenericTargetable* owner, std::Function<void()> callback)
+    {
+      this.actionListeners.emplace_back(owner, Listener::Type::SelectedTabChanged);
+      this.actionListeners.back().onSelectedTabChange = std::move(callback);
+    }
+
+  protected:
+    void adjustWidgetContainer()
+    {
+      this.contentFrame.setSize(this.getWidestContentTab() + this.getHorizontalPaddings() + this.contentFrame.getHorizontalPaddings(),
+                                this.getHighestContentTab() + this.contentFrame.getVerticalPaddings());
+      if (this.tabContainer.isVisible())
+        this.contentFrame.setLocation(0, this.tabContainer.getHeight());
+      else
+        this.contentFrame.setLocation(0, 0);
+    }
+
+    virtual void recursivePaintChildrenInternal(bool enabled, Graphics* graphicsContext, const Point& absolutePosition) override
+    {
+      // We need to draw stuff in special order so that we have some stuff in the tab container - active tab
+      // (and frame elements in case of a frame tabbed pane (character gui)) overlapping the top of the content frame
+      // while the shadows of that stuff do not. So the order of drawing is:
+      // 0) background graphical set
+      // 1) inactive tabs - shadows
+      // 2) inactive tabs - rest (so that they cover the sides of the shadows)
+      // 3) glows - they should not overlap the active tab or sides
+      // 4) rest of tab container shadows
+      // 5) content frame - complete
+      // 6) rest of tab container without shadows
+
+      if (const ElementImageSet* background = this.tabContainer.style.getBackgroundGraphicalSet())
+      {
+        graphicsContext->setOffset(absolutePosition);
+        graphicsContext->pushClippingRect(&this, this.getSizeRectangle(), true);
+        background->base.draw(PaintEvent(enabled, graphicsContext), this.getSizeRectangle(), absolutePosition);
+        graphicsContext->popClippingRect();
+      }
+
+      std::Vector<Widget*> toDrawLater; // active tab + frame tabs stuff
+
+      const i32 leftPadding = this.getLeftPadding();
+      const i32 topPadding = this.getTopPadding();
+      const i32 tabsLeftPadding = leftPadding + this.tabContainer.getLeftPadding();
+      const i32 tabsTopPadding = topPadding + this.tabContainer.getTopPadding();
+
+      if (this.tabContainer.isVisible())
+      {
+        // 1) inactive tabs - shadows, store the rest
+        for (Widget* widget : this.tabContainer)
+          if (Tab* tab = dynamic_cast<Tab*>(widget))
+            if (tab != this.getSelectedTab())
+              widget->recursivePaintShadows(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), tabsLeftPadding, tabsTopPadding), true);
+            else
+              toDrawLater.push_back(widget);
+          else
+            toDrawLater.push_back(widget);
+
+        // 2) inactive tabs - rest
+        for (Widget* widget : this.tabContainer)
+          if (Tab* tab = dynamic_cast<Tab*>(widget))
+            if (tab != this.getSelectedTab())
+            {
+              const agui::Point rootAbsolutePosition = Point(absolutePosition, widget->getLocation(), tabsLeftPadding, tabsTopPadding);
+              graphicsContext->setOffset(rootAbsolutePosition);
+              widget->recursivePaintChildren(enabled, graphicsContext, rootAbsolutePosition);
+            }
+      }
+      graphicsContext->setOffset(this.getAbsolutePosition());
+
+      // 2) glows
+      this.recursivePaintGlows(enabled, graphicsContext, absolutePosition, true);
+
+      // 3) rest of tab container shadows
+      for (Widget* widget : toDrawLater)
+        widget->recursivePaintShadows(enabled, graphicsContext, Point(absolutePosition, widget->getLocation(), tabsLeftPadding, tabsTopPadding), true);
+
+      // 4) content frame
+      {
+        const agui::Point rootAbsolutePosition = Point(absolutePosition, this.contentFrame.getLocation(), leftPadding, topPadding);
+        graphicsContext->setOffset(rootAbsolutePosition);
+        this.contentFrame.recursivePaintChildren(enabled, graphicsContext, rootAbsolutePosition);
+      }
+      graphicsContext->setOffset(this.getAbsolutePosition());
+
+      // 5) rest of tab container without shadows, but draw shadows of their children
+      bool originalPaintShadows = graphicsContext->shadowView;
+      for (Widget* widget : toDrawLater)
+      {
+        graphicsContext->shadowView = false;
+        const agui::Point rootAbsolutePosition = Point(absolutePosition, widget->getLocation(), tabsLeftPadding, tabsTopPadding);
+        graphicsContext->setOffset(rootAbsolutePosition);
+        widget->recursivePaintChildren(enabled, graphicsContext, rootAbsolutePosition);
+        graphicsContext->shadowView = originalPaintShadows;
+        widget->recursivePaintShadows(enabled, graphicsContext, rootAbsolutePosition, true, false); // shadows of children
+      }
+    }
+
+    virtual void recursivePaintGlows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame = false, bool includeThis = true) override
+    {
+      if (forceInFrame)
+        super::recursivePaintGlows(enabled, graphicsContext, absolutePosition, forceInFrame, includeThis);
+    }
+
+    virtual void recursivePaintShadows(bool enabled, Graphics* graphicsContext, const Point& absolutePosition, bool forceInFrame = false, bool includeThis = true) override
+    {
+      (void)enabled;
+      (void)graphicsContext;
+      (void)absolutePosition;
+      (void)forceInFrame;
+      (void)includeThis;
+    }
+
+  public:
+    static TabbedPaneStyle defaultStyle;
+
+    TabbedPaneStyle style;
+    Table tabContainer;
+    Frame contentFrame;
+  private:
+    struct TabEntry
+    {
+      TabEntry(Tab* tab, Widget* content)
+        : tab(tab)
+        , content(content)
+      {}
+      GenericTargeter<Tab> tab;
+      GenericTargeter<Widget> content;
+    };
+
+    using TabsType = std::Vector<TabEntry>;
+    TabsType tabs;
+    TabsType::iterator selectedTab;
+    bool resizeToCurrentTabContents = false;
+  };
+}
+
+namespace agui
+{
+  TabbedPaneStyle TabbedPane::defaultStyle;
+}

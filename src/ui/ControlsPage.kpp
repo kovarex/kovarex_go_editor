@@ -1,0 +1,394 @@
+// The Controls page: which keys do what, and changing them.
+//
+// Built the way Factorio's ControlSettingsGui is, less what a Go editor has
+// no use for (collapsing the sections, the controller, the search): a deep
+// panel under a subheader with the red reset button, and in it a section per
+// group of controls, each a table of rows -- the control's name, then its
+// primary and alternative keys on two buttons. Clicking a button waits for
+// the keys to put on it ("Waiting"); right-clicking clears it ("Not set").
+// Keys that another control has too show in red.
+//
+// Like the Settings page, it edits a draft, taken when it opens, that only
+// Confirm keeps; the reset button and Back light up what they would change.
+//
+// The page can't read the keys itself: the App reads the keyboard ahead of
+// the Gui, and while the page is waiting() hands it the keys pressed.
+
+  // namespace agui
+
+namespace ui {
+class ControlsPage : public agui::GenericTargetable {
+public:
+  ControlsPage(Theme& theme, const Settings& live, std::Function<void()> onConfirm, std::Function<void()> onBack);
+
+  agui::Window& root() { return this.window; }
+
+  // The page is being opened: the draft starts as the keys are now.
+  void open()
+  {
+    this.search->clearAndHide();
+    this.waitingFor = This::NONE;
+    this.settings   = this.live;
+    this.openedWith = this.live;
+    this.refresh();
+  }
+
+  // The keys as the page has them, for Confirm to keep.
+  const Bindings& draft() const { return this.settings.controls; }
+
+  // Whether a button is waiting for keys; assign() gives it them. stop()
+  // gives up waiting, leaving the keys it had.
+  bool waiting() const { return this.waitingFor != This::NONE; }
+
+  void assign(const KeyCombo& keys)
+  {
+    if (!this.waiting()) return;
+    this.keys(this.slots[this.waitingFor]) = keys;
+    this.stop();
+  }
+
+  void stop()
+  {
+    if (!this.waiting()) return;
+    this.waitingFor = This::NONE;
+    this.refresh();
+  }
+
+  // The search in its title bar.
+  SearchBar& searchBar() { return *this.search; }
+
+  // How tall the page may be, in the Gui's units: the controls scroll
+  // within what is left of it.
+  void fit(i32 height)
+  {
+    if (height == this.fittedTo) return;
+    this.fittedTo = height;
+    this.scroll->style.setMaximalHeight(std::max(MIN_SCROLL_H, height - CHROME_H));
+  }
+
+private:
+  // One of the buttons: whose keys it shows.
+  struct Slot {
+    agui::TextButton* button;
+    usize            control;  // in AllControls()
+    bool              alternative;
+  };
+
+  static constexpr usize NONE = usize(-1);
+
+  KeyCombo& keys(const Slot& slot)
+  {
+    Bindings::Pair& pair = this.settings.controls.keys[slot.control];
+    return slot.alternative ? pair.alternative : pair.primary;
+  }
+
+  const KeyCombo& keys(const Slot& slot, const Settings& other) const
+  {
+    const Bindings::Pair& pair = other.controls.keys[slot.control];
+    return slot.alternative ? pair.alternative : pair.primary;
+  }
+
+  // A section of `rows` with its caption; the controls of `section`, or
+  // what the mouse does on the board or in the game tree.
+  agui::Widget& section(const char* caption, ControlSection which)
+  {
+    // shallow_frame, its caption over a control_settings_bordered_table.
+    agui::Frame& frame = make<agui::Frame>(agui::GuiDirection::Vertical, &this.theme.shallowFrame);
+    this.found.push_back(ui::ControlsPage::Found{ &frame, {} });
+    agui::HorizontalFlow& header = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+    header.style.setLeftPadding(8);
+    header << agui::label(caption, &this.theme.captionLabel) << agui::pusher;
+    frame << header;
+
+    agui::Table& table = make<agui::Table>(1u, &this.theme.controlTable);
+    const std::Vector<Control>& controls = AllControls();
+    for (usize i = 0; i < controls.size(); ++i) {
+      if (controls[i].section != which) continue;
+      agui::HorizontalFlow& line = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+      line << this.name(controls[i].name, controls[i].tip) << agui::pusher;
+      this.found.back().lines.push_back(ui::ControlsPage::Row{ &line, controls[i].name, {} });
+      for (bool alternative : { false, true }) {
+        agui::TextButton& button = make<agui::TextButton>(&this.theme.controlButton);
+        button.setFocusable(false);
+        button.setToggleButton(true);
+        button.mouseButtonFilter = agui::MouseButton::LEFT_AND_RIGHT;
+        const usize slot = this.slots.size();
+        button.onClick(&this, [&this, slot](const agui::MouseEvent& event) { this.clicked(slot, event); });
+        this.slots.push_back(ui::ControlsPage::Slot{ &button, i, alternative });
+        const Slot& s = this.slots.back();
+        this.resettable.track(button, [&this, s](const Settings& other) { return this.keys(s) != this.keys(s, other); });
+        this.found.back().lines.back().keys.push_back(&button);
+        line << button;
+      }
+      table << line;
+    }
+    frame << table;
+    return frame;
+  }
+
+  agui::Widget& mouseSection(bool tree)
+  {
+    agui::Frame& frame = make<agui::Frame>(agui::GuiDirection::Vertical, &this.theme.shallowFrame);
+    this.found.push_back(ui::ControlsPage::Found{ &frame, {} });
+    agui::HorizontalFlow& header = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+    header.style.setLeftPadding(8);
+    header << agui::label(tree ? "The mouse in the game tree" : "The mouse on the board", &this.theme.captionLabel) << agui::pusher;
+    frame << header;
+
+    agui::Table& table = make<agui::Table>(1u, &this.theme.controlTable);
+    for (const MouseAction& action : tree ? std::Span<const MouseAction>(TREE) : std::Span<const MouseAction>(MOUSE)) {
+      agui::HorizontalFlow& line = make<agui::HorizontalFlow>(&this.theme.playerInputFlow);
+      line << this.name(action.name, action.tip) << agui::pusher;
+      this.found.back().lines.push_back(ui::ControlsPage::Row{ &line, action.name, {} });
+      for (const char* text : { action.primary, action.alternative }) {
+        agui::Button& button = agui::button(std::String(text ? text : ""), &this.window, nullptr, &this.theme.controlButton);
+        button.setFocusable(false);
+        button.setEnabled(false);
+        this.found.back().lines.back().keys.push_back(&button);
+        line << button;
+      }
+      table << line;
+    }
+    frame << table;
+    return frame;
+  }
+
+  // A control's name, followed by an info icon when it has a tooltip.
+  agui::Widget& name(const char* text, const char* tip)
+  {
+    agui::Label& label = agui::label(text);
+    if (!tip) return label;
+    // Factorio's labelWithToolTipWithInfoIcon: either of them shows the tooltip.
+    label.setToolTip(tip);
+    agui::ImageWidget& icon = make<agui::ImageWidget>(this.theme.infoIcon());
+    icon.style.setMinimalWidth(INFO_W);
+    icon.style.setMaximalWidth(INFO_W);
+    icon.style.setMinimalHeight(INFO_H);
+    icon.style.setMaximalHeight(INFO_H);
+    icon.setToolTip(tip);
+    agui::HorizontalFlow& flow = row(4);
+    flow << label << icon;
+    return flow;
+  }
+
+  // Hides the rows that don't match what is searched for -- by name, or by
+  // the keys on them, as Factorio's control settings search -- and the
+  // sections left with none.
+  void filter()
+  {
+    const agui::LowercaseString wanted(this.searched);
+    const auto matches = [&wanted](std::StringView text) {
+      return agui::StringMatcher::matchesSearchPattern(text, wanted) == agui::StringMatcherResult::Match;
+    };
+    for (const Found& section : this.found) {
+      bool any = false;
+      for (const Row& line : section.lines) {
+        const bool shown = matches(line.name) ||
+                           std::anyOf(line.keys.begin(), line.keys.end(), [&](agui::Widget* key) { return matches(key->getText()); });
+        if (line.row->isVisible() != shown) line.row->setVisible(shown);
+        any |= shown;
+      }
+      if (section.section->isVisible() != any) section.section->setVisible(any);
+    }
+  }
+
+  void clicked(usize slot, const agui::MouseEvent& event)
+  {
+    // Clicking the button that waits, or another, starts again from nothing.
+    this.stop();
+    if (event.getButton() == agui::MouseButton::RIGHT) {
+      this.keys(this.slots[slot]) = {};
+    } else {
+      this.waitingFor = slot;
+      // The keys pressed now are for the button, not a text field.
+      if (agui::Gui::instance) agui::Gui::instance->clearFocus();
+    }
+    this.refresh();
+  }
+
+  // Brings every button in line with the draft: its keys, whether another
+  // control has them too, and its tooltip.
+  void refresh()
+  {
+    // Which controls each set of keys is on, to show the ones on more than one.
+    std::Map<std::Pair<i32, i32>, std::Vector<usize>> users;
+    const auto id = [](const KeyCombo& k) { return std::Pair{ k.key, i32(k.ctrl) | i32(k.shift) << 1 | i32(k.alt) << 2 }; };
+    for (const Slot& slot : this.slots) {
+      if (this.keys(slot).isSet()) users[id(this.keys(slot))].push_back(slot.control);
+    }
+
+    const std::Vector<Control>& controls = AllControls();
+    for (usize i = 0; i < this.slots.size(); ++i) {
+      const Slot&       slot   = this.slots[i];
+      const KeyCombo&   keys   = this.keys(slot);
+      agui::TextButton& button = *slot.button;
+      const bool        waits  = i == this.waitingFor;
+
+      std::String tip = KeyText(keys);
+      bool conflict = false;
+      if (keys.isSet()) {
+        for (usize other : users[id(keys)]) {
+          if (other == slot.control) continue;
+          tip << std::String(conflict ? ", " : "\nAlso: ") + controls[other].name;
+          conflict = true;
+        }
+      }
+      button.setText(waits ? WAITING : KeyText(keys));
+      button.setToolTip(tip + "\n" + HOW_TO_CLEAR);
+      button.setToggleState(waits);
+      const agui::ButtonStyle* style = conflict ? &this.theme.controlConflictButton : &this.theme.controlButton;
+      if (button.style.getParent() != style) button.style.setParent(style);
+    }
+    this.resettable.changed();
+    // The keys on the buttons may have changed what matches.
+    if (!this.searched.empty()) this.filter();
+  }
+
+  const Settings& live;        // the App's, as they are in use
+  Settings        settings;    // the draft: only its controls change
+  Settings        openedWith;  // the draft as the page opened, for Back's highlight
+  Theme&          theme;
+  agui::Window    window;
+  Resettable      resettable;
+
+  agui::VerticalScrollPane* scroll = nullptr;
+  i32                       fittedTo = 0;
+
+  // A section and its rows, for search.
+  struct Row {
+    agui::Widget*              row;
+    std::String                name;
+    std::Vector<agui::Widget*> keys;  // the buttons, whose text is searched too
+  };
+
+  struct Found {
+    agui::Widget*    section;
+    std::Vector<Row> lines;
+  };
+
+  std::Vector<Found> found;
+  SearchBar*         search = nullptr;
+  std::String        searched;
+
+  std::Vector<Slot> slots;
+  usize            waitingFor = This::NONE;  // in slots
+};
+}  // namespace ui
+
+// The info icon after a name that has a tooltip: as tall as a line of text.
+private constexpr i32 INFO_W = 8;
+private constexpr i32 INFO_H = 20;
+
+// What the rest of the page takes of its height: the title bar, the
+// subheader, the row of buttons along the bottom, and the paddings between.
+private constexpr i32 CHROME_H = 160;
+// Less than this and the page runs off the screen rather than shrink.
+private constexpr i32 MIN_SCROLL_H = 160;
+
+// locale: gui-control-settings.waiting and gui.instruction-to-clear-generic.
+private constexpr const char* WAITING      = "Waiting";
+// Right-click in the style of keys, as __CONTROL_RIGHT_CLICK__ is.
+private const std::String HOW_TO_CLEAR = ui::ShortcutText("Right-click") + " to clear.";
+
+// What the mouse does on the board: not controls anyone can change, but
+// listed with them, on buttons that can't be pressed, so that the page shows
+// everything there is to do.
+private struct MouseAction {
+  const char* name;
+  const char* tip;
+  const char* primary;
+  const char* alternative;
+};
+
+private constexpr MouseAction MOUSE[] = {
+  { "Play a move", "Or step into it, if the record already has it.", "Click", nullptr },
+  { "Insert a move", "After the current one; the rest of the game follows on after it.", "Ctrl + click", nullptr },
+  { "Move a stone", "Changes the move that played it, however long ago that was.", "Drag a stone", nullptr },
+  { "Go to the move that played a stone", nullptr, "Right-click a stone", "Shift + click a stone" },
+  { "Draw on the board", "To show something; in a shared game, the others see it too. The Pen tool draws with a plain drag.",
+    "Alt + drag", "Middle-drag" },
+  { "Back and forward through the game", nullptr, "Mouse wheel", nullptr },
+  { "Clear a point", "With a mark tool: takes off whatever mark is there.", "Right-click", nullptr },
+  { "Marks/territory in an area", "With a mark tool, every stone in the box gets the mark; with a territory tool, every empty point.",
+    "Shift + drag", nullptr },
+  { "Clear marks in an area", "With a mark or territory tool: that mark off every point in the box. With a label tool, every label; "
+    "with a set-up tool, every set-up stone.", "Ctrl + Shift + drag", nullptr },
+  { "Show tooltips at once", "Whatever the tooltip delay in Settings says.", "Hold Shift", nullptr },
+};
+// And in the game tree: picking out moves for the Variation group's edits,
+// and moving them.
+private constexpr MouseAction TREE[] = {
+  { "Select moves", "From the current move to the one clicked, in place of what was selected before. Delete, Cut and Copy then act on just those.",
+    "Shift + click a move", nullptr },
+  { "Add to the selection", "The moves from the selection to the one clicked, additionally to what was selected before.", "Ctrl + click a move", nullptr },
+  { "Move a subtree", "Move a whole variation or selection.", "Drag a stone", nullptr },
+};
+namespace ui {
+
+ControlsPage::ControlsPage(Theme& theme, const Settings& live, std::Function<void()> onConfirm,
+                           std::Function<void()> onBack)
+    : live(live)
+    , settings(live)
+    , openedWith(live)
+    , theme(theme)
+    , window(agui::GuiDirection::Vertical, "Controls")
+    , resettable(theme,
+                 [&this] {
+                   this.stop();
+                   this.settings.controls = Bindings();
+                   this.refresh();
+                 })
+{
+  this.window.setDragTarget(&this.window);
+
+  this.scroll = &make<agui::VerticalScrollPane>(&theme.scrollPaneUnderSubheader);
+  *this.scroll << this.section("Moving through the game", ControlSection::Moving);
+  *this.scroll << this.section("Editing", ControlSection::Editing);
+  *this.scroll << this.section("Tools", ControlSection::Tools);
+  *this.scroll << this.section("Files", ControlSection::Files);
+  *this.scroll << this.section("Interface", ControlSection::Interface);
+  *this.scroll << this.mouseSection(false);
+  *this.scroll << this.mouseSection(true);
+
+  agui::HorizontalFlow& strip = row();
+  strip.style.setHorizontallyStretchable(true);
+  // The subheader, and the reset button at its right end.
+  strip << agui::pusher << this.resettable.resetButton();
+  agui::Frame& subheader = make<agui::Frame>(agui::GuiDirection::Horizontal, &theme.subheaderFrame);
+  subheader << strip;
+
+  agui::Frame& panel = make<agui::Frame>(agui::GuiDirection::Vertical, &theme.insideDeepFrame);
+  panel << subheader << *this.scroll;
+  this.window << panel;
+
+  this.search = &make<SearchBar>(theme, this.window, [&this](const std::String& text) {
+    this.searched = text;
+    this.filter();
+  });
+  this.search->keepSizeOf(panel);
+
+  // Back throws the changes away, and while the mouse is on it lights up
+  // what it would throw away; Confirm keeps them.
+  agui::Button& back = agui::button("Back", &this.window,
+                                    [&this, onBack = std::move(onBack)] {
+                                      this.stop();
+                                      onBack();
+                                    },
+                                    &theme.backButton);
+  this.resettable.lightWhileHovered(back, [&this]() -> const Settings& { return this.openedWith; });
+  agui::HorizontalFlow& footer = row(8);
+  footer.style.setTopPadding(8);
+  footer.style.setHorizontallyStretchable(true);
+  footer << back;
+  footer << dragHandle(&theme.draggableSpace, &this.window);
+  footer << footerButton("Confirm", &this.window,
+                         [&this, onConfirm = std::move(onConfirm)] {
+                           this.stop();
+                           onConfirm();
+                         },
+                         &theme.forwardButton, 200);
+  this.window << footer;
+
+  this.refresh();
+}
+}  // namespace ui

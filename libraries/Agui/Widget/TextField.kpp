@@ -1,0 +1,274 @@
+namespace agui
+{
+  /** The text can be highlighted (selected), it can contain a password,
+   * and its text can be aligned LEFT, CENTER or RIGHT.
+   * It can also filter keys such as only accepting numeric input. */
+  class TextField : public TextBox
+  {
+  public:
+    implicit TextField(const TextBoxStyle* parentStyle = &TextField::defaultStyle)
+      : TextBox(parentStyle)
+    {
+      this.setVScrollPolicy(ScrollPolicy::Never);
+      this.setHScrollPolicy(ScrollPolicy::DontShowButAllowScrolling);
+
+      this.positionCaret(0);
+      this.filterNewlinesInPaste = true;
+    }
+
+    implicit TextField(const std::String& text, const TextBoxStyle* parentStyle = &TextField::defaultStyle)
+      : TextField(parentStyle)
+    {
+      this.setText(text);
+    }
+
+    implicit TextField(std::String&& text, const TextBoxStyle* parentStyle = &TextField::defaultStyle)
+      : TextField(parentStyle)
+    {
+      this.setText(std::move(text));
+    }
+
+    virtual ~TextField();
+
+    using super::setCaretCharPosition;
+    void positionCaret(i32 position) { this.setCaretCharPosition(Point(position, 0)); }
+
+    virtual void setNumeric(bool numeric, bool wantDecimal = false, bool wantMinus = false)
+    {
+      this.isNumeric = numeric;
+      this.numericAllowDecimal = wantDecimal;
+      this.numericAllowNegative = wantMinus;
+      if (this.keyboardBlockType == KeyboardInputBlockType::AlphaNumerical && this.isNumeric)
+        this.setKeyboardInputBlockType(agui::KeyboardInputBlockType::NumbersOnly);
+      else if (this.keyboardBlockType == KeyboardInputBlockType::NumbersOnly && !this.isNumeric)
+        this.setKeyboardInputBlockType(KeyboardInputBlockType::AlphaNumerical);
+    }
+
+    virtual void resizeToContents() override
+    {
+      if (this.isHorizontallyStretchable())
+      {
+        Widget::setSize(0, 0);
+        return;
+      }
+
+      if (this.isReadOnly())
+        this.setContentSize(this.style.getFont()->getTextWidth(this.getText(), this.resizableText.getRichTextSetting()), this.style.getFont()->getLineHeight());
+    } // Sets the width and height of the TextField to fit the text
+
+    virtual TextInputInfo queryTextInputInfo() override
+    {
+      TextInputInfo info = super::queryTextInputInfo();
+      info.isNumeric = this.isNumeric;
+      info.numericAllowDecimal = this.numericAllowDecimal;
+      info.numericAllowNegative = this.numericAllowNegative;
+      info.isPassword = this.isPassword;
+      info.isMultiline = false;
+      return info;
+    }
+
+    void setSizeToFit(const std::String& text)
+    {
+      if (this.style.isHorizontallyStretchable() != StretchRule::Off)
+        this.style.setMinimalWidth(std::max(this.style.getMinimalWidth(),
+                                            this.style.getFont()->getTextWidth(text, this.resizableText.getRichTextSetting()) + this.getHorizontalPaddings()));
+      else
+        this.style.setConstantWidth(std::max(this.style.getMinimalWidth(),
+                                             this.style.getFont()->getTextWidth(text, this.resizableText.getRichTextSetting()) + this.getHorizontalPaddings()));
+    }
+
+    virtual void displaySizeChanged() override
+    {
+      super::displaySizeChanged();
+      this.setSize(0, 0);
+    }
+
+    bool getIsNumeric() const { return this.isNumeric; }
+
+    void setIsPassword(bool value)
+    {
+      if (this.isPassword == value)
+        return;
+      this.isPassword = value;
+
+      this.triggerResize();
+    }
+
+    bool getIsPassword() const { return this.isPassword; }
+
+  protected:
+    virtual void setTextInternal(std::String&& text) override
+    {
+      std::replace(text.begin(), text.end(), '\n', ' ');
+      super::setTextInternal(std::move(text));
+    }
+
+    virtual void handleKeyboard(const KeyEvent& keyEvent) override
+    {
+      if (keyEvent.getKey() == KEY_ENTER)
+      {
+        if (this.dispatchConfirm(keyEvent) && this.loseFocusOnConfirm)
+          this.clearFocus();
+        return;
+      }
+
+      constexpr i32 DecimalPoint = '.'; // 0x2e
+      i32 unicharKey = keyEvent.getUnichar();
+
+      auto hasCharacterOutsideOfSelection = [&this](char character)
+      {
+        const std::String& text = this.getText();
+        for (usize i = 0; i < text.length(); i++)
+          if (text[i] == character && (i32(i) < this.getSelectionStart() || i32(i) >= this.getSelectionEnd()))
+            return true;
+
+        return false;
+      };
+
+      bool passKeyEvent = true;
+      if (unicharKey >= ' ' && this.isNumeric)
+      {
+        passKeyEvent = false;
+
+        if (unicharKey >= '0' && unicharKey <= '9')
+          passKeyEvent = true;
+        else if (this.numericAllowDecimal && unicharKey == DecimalPoint)
+        {
+          // check if there is already a decimal
+          if (!hasCharacterOutsideOfSelection(char(DecimalPoint)))
+            passKeyEvent = true;
+        }
+        else if (this.numericAllowNegative && unicharKey == '-')
+        {
+          // check if we going to edit the first position
+          if (this.getCaretCharIndex() == 0 || (this.getSelectionStart() == 0 && this.getSelectionEnd() > 0))
+            // check if there is already a minus outside our selected text
+            if (!hasCharacterOutsideOfSelection('-'))
+              passKeyEvent = true;
+        }
+        else if (keyEvent.getExtendedKey() != EXT_KEY_NONE)
+          passKeyEvent = true;
+        else if (TextBox::getHotkeyType(keyEvent) != HotKeyType::None)
+          passKeyEvent = true;
+        else if (keyEvent.getKey() == KEY_BACKSPACE || keyEvent.getKey() == KEY_DELETE)
+          passKeyEvent = true;
+      }
+
+      if (passKeyEvent)
+        this.textInputHandleKeyEvent(keyEvent);
+    }
+
+    virtual void paintComponent(const PaintEvent& paintEvent, const agui::Point& absolutePosition) override
+    {
+      i32 textY = (this.getContentHeight() - this.style.getFont()->getLineHeight()) / 2;
+
+      if (this.isPassword)
+      {
+        std::String passwordString = this.getPasswordString();
+        this.paintText(paintEvent, absolutePosition, &passwordString, textY);
+      }
+      else
+        this.paintText(paintEvent, absolutePosition, nullptr, textY);
+    }
+
+    virtual void paintCursor(const PaintEvent& paintEvent, Point topLeft) override
+    {
+      paintEvent.graphics()->drawLine(Point(topLeft.x, 0),
+                                      Point(topLeft.x, this.getContentHeight()),
+                                      this.style.getFontColor());
+    }
+
+    virtual i32 getColumnIndexFromPixelPosition(i32 row, i32 x) const override
+    {
+      if (this.isPassword)
+        return this.style.getFont()->getStringIndexFromPosition(this.getPasswordString(), x, this.resizableText.getRichTextSetting());
+
+      return super::getColumnIndexFromPixelPosition(row, x);
+    }
+
+    std::String getPasswordString() const
+    {
+      std::String passwordString;
+
+      usize length = usize(std::max(this.resizableText.getTextLength(), 0));
+      passwordString.reserve(length);
+      for (usize i = 0; i < length; i++)
+        passwordString.push_back('*');
+
+      return passwordString;
+    }
+
+    virtual i32 getLineWidth(i32 row, i32 endIndex = std::Limits<i32>::max()) const override
+    {
+      if (this.isPassword)
+        return this.style.getFont()->getSubstringWidth(this.getPasswordString(), endIndex, this.resizableText.getRichTextSetting());
+
+      return super::getLineWidth(row, endIndex);
+    }
+
+    virtual bool canPasteText(std::StringView textToPaste) const override
+    {
+      if (!this.isNumeric)
+        return true;
+
+      std::StringView text[2];
+      i32 carretIndex = this.getCaretCharIndex();
+
+      bool minusAllowed = this.numericAllowNegative;
+      bool decimalAllowed = this.numericAllowDecimal;
+      if (this.isSelectionEmpty())
+        text[0] = this.getText();
+      else
+      {
+        i32 selBegin = this.getSelectionStart();
+        i32 selEnd = this.getSelectionEnd();
+
+        carretIndex = selBegin;
+
+        std::StringView all = this.getText();
+        text[0] = all.substr(0, selBegin);
+        text[1] = all.substr(selEnd);
+      }
+
+      for (std::StringView str : text)
+      {
+        if (carretIndex > 0 || (!str.empty() && str.front() == '-'))
+          minusAllowed = false;
+
+        if (decimalAllowed)
+          decimalAllowed = (str.find('.') == std::StringView::npos);
+      }
+
+      for (usize i = 0; i < textToPaste.size(); ++i)
+      {
+        char c = textToPaste[i];
+        if (c >= '0' && c <= '9')
+          continue;
+        if (c == '-' && minusAllowed && i == 0)
+          continue;
+        if (c == '.' && decimalAllowed)
+        {
+          decimalAllowed = false; // only one decimal
+          continue;
+        }
+
+        return false;
+      }
+
+      return true;
+    }
+
+    // These need to be changed
+    bool isNumeric = false;
+    bool numericAllowDecimal = false;
+    bool numericAllowNegative = false;
+    bool isPassword = false;
+  public:
+    bool loseFocusOnConfirm = false;
+  };
+}
+
+namespace agui
+{
+  TextField::~TextField() = default;
+}
