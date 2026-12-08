@@ -89,6 +89,13 @@ jobs:
       # kovarex/kpp#313.)
       - name: Test
         run: xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release -- --jobs 1
+      # (Temporary: the test that crashes on Linux, again under gdb, for its stack.)
+      - name: Crash's stack
+        if: failure()
+        run: |
+          sudo apt-get install -y gdb
+          "$KPP" --no-server --debug-info kovarex_go_editor_tests release
+          xvfb-run -a -s "-screen 0 1920x1080x24" gdb -batch -ex run -ex bt -ex "info registers" -ex "x/8i \$pc-16" --args build/release/kovarex_go_editor_tests --filter Selection.ClickingTheTree 2>&1 | grep -v "^INFO:"
       # A tarball rather than the bare file, which would lose being executable.
       - name: Pack
         run: tar -czf kovarex_go_editor-linux-x64.tar.gz -C build/release kovarex_go_editor
