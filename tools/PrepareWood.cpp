@@ -5,7 +5,7 @@
 //
 // What it writes is how far each texel is from the board's light wood towards
 // its grain -- 0 the one, GRAIN_RANGE the other -- as a grayscale JPEG: the
-// colours themselves are put on when it is loaded (ui/GoSprites.cpp), so the
+// colours themselves are put on when it is loaded (ui/GoSprites.kpp), so the
 // file has one channel to carry rather than three. The range is about as many
 // steps as there are between the light wood's colour and the grain's, so no
 // more detail is kept than can show -- and a JPEG of it is a third the size.
@@ -27,7 +27,7 @@
 // JPEG quality: the grain is soft, and shown no bigger than it is; even
 // enlarged, 75 looks the same as 95.
 constexpr int QUALITY = 75;
-// Must match GoSprites.cpp's.
+// Must match GoSprites.kpp's.
 constexpr float GRAIN_RANGE = 64.0f;
 
 int main(int argc, char** argv)

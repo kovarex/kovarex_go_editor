@@ -1,14 +1,10 @@
-# Everything the build makes: objects, libraries, the exe, the sources
-# generated from src/ui's pictures and fonts, and the Visual Studio project.
+# Everything the build makes: the programs, their objects and the C libraries.
 /build/
 
-# FASTBuild's record of what it has built, which is this machine's alone.
-/fastbuild/*.fdb
-
-# The Visual Studio solution `fastbuild\build.cmd solution` writes, and what
-# Visual Studio keeps next to it.
-/GoEditor.sln
-/.vs/
+# kpp's settings for building on this machine (build.kpp.user), and the editors' project files that
+# kpp --generate-vs-code-files or --generate-visual-studio-files writes for it.
+/build.kpp.user
+/.vscode/
 
 # The relay, as relay/build.sh builds it.
 /relay/go_relay

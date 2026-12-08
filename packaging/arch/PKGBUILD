@@ -17,7 +17,7 @@ pkgdesc='Record, edit and annotate games of Go'
 arch=('x86_64')
 url='https://github.com/kovarex/kovarex_go_editor'
 license=('custom')
-# libstdc++ is linked in (CMakeLists.txt). GLFW loads the X11 extensions at run time.
+# GLFW loads the X11 extensions at run time.
 depends=('glibc' 'gcc-libs' 'libglvnd' 'libx11' 'libxrandr' 'libxinerama' 'libxcursor' 'libxi'
          'hicolor-icon-theme' 'shared-mime-info' 'desktop-file-utils')
 optdepends=('xdg-utils: opening links in the web browser, and the Settings page setting the .sgf default')

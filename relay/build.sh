@@ -5,6 +5,6 @@
 # and the program is relay/go_relay. CXX picks another compiler.
 set -e
 cd "$(dirname "$0")/.."
-${CXX:-c++} -std=c++20 -O2 -Wall -I src -o relay/go_relay \
-  relay/Relay.cpp src/net/Hub.cpp src/net/Socket.cpp src/net/WebSocket.cpp
+${CXX:-c++} -std=c++20 -O2 -Wall -I relay -o relay/go_relay \
+  relay/Relay.cpp relay/net/Hub.cpp relay/net/Socket.cpp relay/net/WebSocket.cpp
 echo "Built relay/go_relay"

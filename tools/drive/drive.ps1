@@ -21,7 +21,7 @@ public static class W {
 $dir = Join-Path $env:TEMP "goeditor-drive"; New-Item -ItemType Directory -Force $dir | Out-Null
 if ($cmd -eq 'start') {
   Get-Process kovarex_go_editor -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Process 'C:\projekty\kovarex_go_editor\build\Debug\kovarex_go_editor.exe' -WorkingDirectory 'C:\projekty\kovarex_go_editor'
+  Start-Process 'C:\projekty\kovarex_go_editor\build\debug\kovarex_go_editor.exe' -WorkingDirectory 'C:\projekty\kovarex_go_editor'
   Start-Sleep -Seconds 3
   $name = 'start'
 }

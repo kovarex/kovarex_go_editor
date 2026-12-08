@@ -2,8 +2,9 @@
 
 A small server for sharing a game when nobody can host one: the teacher and
 the students all connect to the relay, and it passes the game between them.
-It is `relay/Relay.cpp` and the editor's own `src/net/` code, and needs
-nothing but a C++20 compiler.
+It is `relay/Relay.cpp` and `relay/net/`, the C++ that the editor's
+`src/net/` was converted to kpp from, and needs nothing but a C++20
+compiler.
 
 On the editor's Online page:
 
