@@ -82,8 +82,11 @@ jobs:
           strip build/release/kovarex_go_editor
       # The tests click through the editor in its own window: here on a
       # virtual screen, drawn by Mesa's software OpenGL.
+      # (The debug build first: kpp 0.2.2366's --test links the C libraries but does not build them.)
       - name: Test
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests
+        run: |
+          "$KPP" --no-server kovarex_go_editor_tests debug
+          xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests
       # A tarball rather than the bare file, which would lose being executable.
       - name: Pack
         run: tar -czf kovarex_go_editor-linux-x64.tar.gz -C build/release kovarex_go_editor
