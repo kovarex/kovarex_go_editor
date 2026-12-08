@@ -119,11 +119,18 @@ public:
   }
 
   // Where the scenario keeps its files, emptied when it starts.
-  // A folder of this run's own: kpp's runner runs the tests in several processes at once.
+  // A folder of this run's own: kpp's runner runs the tests in several processes at once. The folder
+  // it is in is there from the first call, as the temporary folder was for the C++ tests: some tests
+  // keep a file next to it (folder().parent_path()).
   static std::filesystem::path folder()
   {
-    static const std::filesystem::path own = std::filesystem::temp_directory_path() / "kovarex_go_editor_tests" /
-                                             std::toString("files-", std::RandomDevice{}());
+    static const std::filesystem::path own = []
+    {
+      std::filesystem::path path = std::filesystem::temp_directory_path() / "kovarex_go_editor_tests" /
+                                   std::toString("files-", std::RandomDevice{}());
+      std::filesystem::create_directories(path.parent_path());
+      return path;
+    }();
     return own;
   }
   // Whether the status line, or anything else on screen, says `text`.
