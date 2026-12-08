@@ -82,12 +82,13 @@ jobs:
           strip build/release/kovarex_go_editor
       # The tests click through the editor in its own window: here on a
       # virtual screen, drawn by Mesa's software OpenGL.
-      # In release, as the program is: a debug build's frames drawn by Mesa
-      # can take longer than a double-click's 0.2 s. (It also links the C
-      # libraries the release build made, which kpp 0.2.2366's --test does not
-      # build itself: kovarex/kpp#313.)
+      # In release and one test at a time, as the C++ build ran them: frames
+      # drawn by Mesa beside other test processes can take longer than a
+      # double-click's 0.2 s. (Release also links the C libraries the release
+      # build made, which kpp 0.2.2366's --test does not build itself:
+      # kovarex/kpp#313.)
       - name: Test
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release -- --jobs 1
       # A tarball rather than the bare file, which would lose being executable.
       - name: Pack
         run: tar -czf kovarex_go_editor-linux-x64.tar.gz -C build/release kovarex_go_editor
