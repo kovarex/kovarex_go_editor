@@ -88,15 +88,15 @@ jobs:
       # build made, which kpp 0.2.2366's --test does not build itself:
       # kovarex/kpp#313.)
       - name: Test
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release -- --jobs 1
+        run: |
+          sudo sysctl -w kernel.core_pattern=/tmp/core.%p
+          ulimit -c unlimited
+          xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release -- --jobs 1
       # (Temporary: the tests again, their crashes' core files read by gdb.)
       - name: Crash's stack
         if: failure()
         run: |
           sudo apt-get install -y gdb
-          sudo sysctl -w kernel.core_pattern=/tmp/core.%p
-          ulimit -c unlimited
-          xvfb-run -a -s "-screen 0 1920x1080x24" "$KPP" --no-server --test kovarex_go_editor_tests release -- --jobs 1 2>&1 | grep -v "^INFO:" | tail -5 || true
           ls -la /tmp/core.* || true
           for core in /tmp/core.*; do
             [ -f "$core" ] || continue
